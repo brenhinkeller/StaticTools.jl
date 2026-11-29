@@ -593,6 +593,9 @@ dlopen(name::AbstractString, flag=RTLD_LOCAL|RTLD_LAZY)
 ```
 Libc `dlopen` function, accessed by direct `llvmcall`.
 
+On Windows, which has no `dlopen`, `dlopen`, `dlsym` and `dlclose` are `LoadLibraryA`, `GetProcAddress` and `FreeLibrary` of
+kernel32, for a `.dll`: `flag` is not used, `dlclose` returns `0` on success, and `RTLD_DEFAULT` finds nothing.
+
 Returns a handle (pointer) to a `.so`/`.dylib` shared library specified by
 `name` opened with the mode or combination of modes specified by `flag`.
 Returns `C_NULL` on failure. Valid modes include:
@@ -643,18 +646,34 @@ end
 @inline dlopen(name::AbstractMallocdMemory, flag=rtld_local()|RTLD_LAZY) = dlopen(pointer(name), flag)
 @inline function dlopen(name::Ptr{UInt8}, flag::Int32)
     @assert Int===Int64
-    Base.llvmcall(("""
-    ; External declaration of the dlopen function
-    declare i8* @dlopen(i8*, i32)
+    if target_iswindows()
+        # (Windows has `LoadLibraryA` of kernel32 and not `dlopen`: it has no flags like these, so `flag` is not used)
+        Base.llvmcall(("""
+        ; External declaration of the LoadLibraryA function
+        declare i8* @LoadLibraryA(i8*)
 
-    define i8* @main(i8* %name, i32 %flag) #0 {
-    entry:
-      %fp = call i8* (i8*, i32) @dlopen(i8* %name, i32 %flag)
-      ret i8* %fp
-    }
+        define i8* @main(i8* %name) #0 {
+        entry:
+          %fp = call i8* (i8*) @LoadLibraryA(i8* %name)
+          ret i8* %fp
+        }
 
-    attributes #0 = { alwaysinline nounwind ssp uwtable }
-    """, "main"), Ptr{DYLIB}, Tuple{Ptr{UInt8}, Int32}, name, flag)
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{DYLIB}, Tuple{Ptr{UInt8}}, name)
+    else
+        Base.llvmcall(("""
+        ; External declaration of the dlopen function
+        declare i8* @dlopen(i8*, i32)
+
+        define i8* @main(i8* %name, i32 %flag) #0 {
+        entry:
+          %fp = call i8* (i8*, i32) @dlopen(i8* %name, i32 %flag)
+          ret i8* %fp
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{DYLIB}, Tuple{Ptr{UInt8}, Int32}, name, flag)
+    end
 end
 
 # Prevent this from getting converted into a bare pointer by making it a function
@@ -701,18 +720,35 @@ julia> StaticTools.dlclose(lib)
 @inline dlsym(handle::Ptr{DYLIB}, symbol) = GC.@preserve symbol dlsym(handle, pointer(symbol))
 @inline function dlsym(handle::Ptr{DYLIB}, symbol::Ptr{UInt8})
     @assert Int===Int64
-    Base.llvmcall(("""
-    ; External declaration of the dlsym function
-    declare i8* @dlsym(i8*, i8*)
+    if target_iswindows()
+        # (`GetProcAddress` of kernel32; it has no handle for what the process has loaded already, so `RTLD_DEFAULT` finds nothing there)
+        handle == C_NULL && return Ptr{Nothing}(0)
+        Base.llvmcall(("""
+        ; External declaration of the GetProcAddress function
+        declare i8* @GetProcAddress(i8*, i8*)
 
-    define i8* @main(i8* %handle, i8* %symbol) #0 {
-    entry:
-      %fp = call i8* (i8*, i8*) @dlsym(i8* %handle, i8* %symbol)
-      ret i8* %fp
-    }
+        define i8* @main(i8* %handle, i8* %symbol) #0 {
+        entry:
+          %fp = call i8* (i8*, i8*) @GetProcAddress(i8* %handle, i8* %symbol)
+          ret i8* %fp
+        }
 
-    attributes #0 = { alwaysinline nounwind ssp uwtable }
-    """, "main"), Ptr{Nothing}, Tuple{Ptr{DYLIB}, Ptr{UInt8}}, handle, symbol)
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{Nothing}, Tuple{Ptr{DYLIB}, Ptr{UInt8}}, handle, symbol)
+    else
+        Base.llvmcall(("""
+        ; External declaration of the dlsym function
+        declare i8* @dlsym(i8*, i8*)
+
+        define i8* @main(i8* %handle, i8* %symbol) #0 {
+        entry:
+          %fp = call i8* (i8*, i8*) @dlsym(i8* %handle, i8* %symbol)
+          ret i8* %fp
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{Nothing}, Tuple{Ptr{DYLIB}, Ptr{UInt8}}, handle, symbol)
+    end
 end
 
 # Return default handle to what Julia has already dlopened, for interactive use
@@ -755,18 +791,36 @@ julia> StaticTools.dlclose(lib)
 """
 @inline function dlclose(handle::Ptr{DYLIB})
     @assert Int===Int64
-    Base.llvmcall(("""
-    ; External declaration of the dlclose function
-    declare i32 @dlclose(i8*)
+    if target_iswindows()
+        # (`FreeLibrary` of kernel32 returns nonzero for success: `dlclose` returns 0 for it)
+        Base.llvmcall(("""
+        ; External declaration of the FreeLibrary function
+        declare i32 @FreeLibrary(i8*)
 
-    define i32 @main(i8* %handle) #0 {
-    entry:
-      %status = call i32 (i8*) @dlclose(i8* %handle)
-      ret i32 %status
-    }
+        define i32 @main(i8* %handle) #0 {
+        entry:
+          %ok = call i32 (i8*) @FreeLibrary(i8* %handle)
+          %failed = icmp eq i32 %ok, 0
+          %status = zext i1 %failed to i32
+          ret i32 %status
+        }
 
-    attributes #0 = { alwaysinline nounwind ssp uwtable }
-    """, "main"), Int32, Tuple{Ptr{DYLIB}}, handle)
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{DYLIB}}, handle)
+    else
+        Base.llvmcall(("""
+        ; External declaration of the dlclose function
+        declare i32 @dlclose(i8*)
+
+        define i32 @main(i8* %handle) #0 {
+        entry:
+          %status = call i32 (i8*) @dlclose(i8* %handle)
+          ret i32 %status
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{DYLIB}}, handle)
+    end
 end
 
 ## ---
