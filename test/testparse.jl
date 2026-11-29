@@ -90,5 +90,17 @@
     @test parsedlm(Int, c"testfile2.csv", ',') == [1 2; 3 4]
     rm("testfile2.csv")
 
+    # Windows line endings (`\r\n`, which a text-mode stream writes there), with a trailing delimiter: it does not add a column
+    write("testfile2.csv", "1,2,\r\n3,4,\r\n")
+    @test parsedlm(Int, c"testfile2.csv", ',') == [1 2; 3 4]
+    fp = fopen(c"testfile2.csv", c"rb")
+    @test parsedlm(Int, fp, ',') == [1 2; 3 4]
+    fclose(fp)
+    str = read(c"testfile2.csv", MallocString)
+    m_parsed = StaticTools.parsedlmstr(Int, str, ',')
+    @test m_parsed == [1 2; 3 4]
+    free(m_parsed); free(str)
+    rm("testfile2.csv")
+
     # Clean up
     rm("testfile.tsv")

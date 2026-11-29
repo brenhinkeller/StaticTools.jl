@@ -66,7 +66,7 @@ end
 			columns > maxcolumns && (maxcolumns = columns)
 			chars, columns = 0, 0
 		end
-		prev = c
+		c == 13 || (prev = c) # (a `\r` of a `\r\n` line ending, which a binary stream has, is not what comes before the newline)
 	end
 	# If the last line isn't newline-terminated, it still needs to be counted
 	if chars > 0
@@ -144,8 +144,10 @@ end
 		c == delim && (columns += 1)
 		if c == 0x0a
 			rows += 1
-			# If there is a trailing delimiter, don't add an extra column for it
-			(i == 1 || str[i-1] != delim) && (columns += 1)
+			# If there is a trailing delimiter, don't add an extra column for it (the character before a `\r\n` line ending is the one before the `\r`)
+			j = i - 1
+			(j >= 1 && str[j] == 0x0d) && (j -= 1)
+			(j < 1 || str[j] != delim) && (columns += 1)
 
 			# See if we have a new maximum, and reset the counters
 			columns > maxcolumns && (maxcolumns = columns)
