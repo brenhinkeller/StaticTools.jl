@@ -297,11 +297,11 @@ julia> usleep(1000000)
 ```
 """
 @inline usleep(μsec::Integer) = usleep(Int64(μsec))
-@static if Sys.iswindows()
-    # There is no `usleep` on Windows: use `Sleep` of kernel32, which takes a 32-bit number of milliseconds
-    # (rounded up, as `usleep` suspends for at least `μsec` microseconds)
-    @inline function usleep(μsec::Int64)
-        @assert Int===Int64
+@inline function usleep(μsec::Int64)
+    @assert Int===Int64
+    if target_iswindows()
+        # There is no `usleep` on Windows: use `Sleep` of kernel32, which takes a 32-bit number of milliseconds
+        # (rounded up, as `usleep` suspends for at least `μsec` microseconds)
         msec = clamp((μsec + 999) ÷ 1000, 0, 0x7fffffff) % Int32
         Base.llvmcall(("""
         ; External declaration of the `Sleep` function
@@ -314,11 +314,7 @@ julia> usleep(1000000)
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Int32, Tuple{Int32}, msec)
-    end
-    const sleep_win = usleep # For compatibility with previous implementation
-else
-    @inline function usleep(μsec::Int64)
-        @assert Int===Int64
+    else
         Base.llvmcall(("""
         ; External declaration of the `usleep` function
         declare i32 @usleep(i64)
@@ -332,6 +328,9 @@ else
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Int32, Tuple{Int64}, μsec)
     end
+end
+@static if Sys.iswindows()
+    const sleep_win = usleep # For compatibility with previous implementation
 end
 
 
@@ -579,17 +578,14 @@ end
 
 ## --- dlopen
 
-@static if Sys.isapple()
-    const RTLD_LAZY = Int32(0x1)
-    const RTLD_NOW = Int32(0x2)
-    const RTLD_LOCAL = Int32(0x4)
-    const RTLD_GLOBAL = Int32(0x8)
-else
-    const RTLD_LAZY = Int32(0x1)
-    const RTLD_NOW = Int32(0x2)
-    const RTLD_LOCAL = Int32(0x0)
-    const RTLD_GLOBAL = Int32(0x100)
-end
+# The flags of `dlopen` that the system has different: `RTLD_LOCAL` and `RTLD_GLOBAL`. The functions are what the code made
+# uses (for the system that it is made for, see `target_isapple`), and the constants are those of the host, as before
+@inline rtld_local() = target_isapple() ? Int32(0x4) : Int32(0x0)
+@inline rtld_global() = target_isapple() ? Int32(0x8) : Int32(0x100)
+const RTLD_LAZY = Int32(0x1)
+const RTLD_NOW = Int32(0x2)
+const RTLD_LOCAL = rtld_local()
+const RTLD_GLOBAL = rtld_global()
 
 """
 ```julia
@@ -635,14 +631,8 @@ julia> StaticTools.dlclose(lib)
 0
 ```
 """
-@inline function dlopen(name, flag=RTLD_LOCAL|RTLD_LAZY)
-    dlext = @static if Sys.isapple()
-        c".dylib"
-    elseif Sys.iswindows()
-        c".dll"
-    else
-        c".so"
-    end
+@inline function dlopen(name, flag=rtld_local()|RTLD_LAZY)
+    dlext = DLEXT()
     namext = name*dlext
     if contains(name, dlext)
         GC.@preserve name dlopen(pointer(name), flag)
@@ -650,7 +640,7 @@ julia> StaticTools.dlclose(lib)
         GC.@preserve namext dlopen(pointer(namext), flag)
     end
 end
-@inline dlopen(name::AbstractMallocdMemory, flag=RTLD_LOCAL|RTLD_LAZY) = dlopen(pointer(name), flag)
+@inline dlopen(name::AbstractMallocdMemory, flag=rtld_local()|RTLD_LAZY) = dlopen(pointer(name), flag)
 @inline function dlopen(name::Ptr{UInt8}, flag::Int32)
     @assert Int===Int64
     Base.llvmcall(("""
@@ -668,13 +658,7 @@ end
 end
 
 # Prevent this from getting converted into a bare pointer by making it a function
-@static if Sys.isapple()
-    @inline DLEXT() = c".dylib"
-elseif Sys.iswindows()
-    @inline DLEXT() = c".dll"
-else
-    @inline DLEXT() = c".so"
-end
+@inline DLEXT() = target_isapple() ? c".dylib" : target_iswindows() ? c".dll" : c".so"
 
 ## --- dylsym
 
@@ -733,11 +717,8 @@ end
 
 # Return default handle to what Julia has already dlopened, for interactive use
 # const RTLD_NEXT = Ptr{DYLIB}(-1 % UInt)
-@static if Sys.isapple()
-    const RTLD_DEFAULT = Ptr{DYLIB}(-2 % UInt)
-else
-    const RTLD_DEFAULT = Ptr{DYLIB}(0)
-end
+@inline rtld_default() = target_isapple() ? Ptr{DYLIB}(-2 % UInt) : Ptr{DYLIB}(0)
+const RTLD_DEFAULT = rtld_default()
 
 
 

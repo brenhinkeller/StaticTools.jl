@@ -70,42 +70,49 @@ end
 # `printf(fmt, args...)` and `fprintf(fp, fmt, args...)` of libc for arguments of the types `T`
 @generated function printf_raw(fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
     params = join((", $(llvmtype(T)) %a$i" for (i, T) in enumerate(args)))
-    ir = if Sys.iswindows()
-        ucrt_vfprintf_ir(Tuple{args...}, N, false)
-    else
-        """
-        declare i32 @printf(i8* noalias nocapture, ...)
+    ucrt = ucrt_vfprintf_ir(Tuple{args...}, N, false)
+    posix = """
+    declare i32 @printf(i8* noalias nocapture, ...)
 
-        define i32 @main(i8* %fmt$params) #0 {
-        entry:
-          %status = call i32 (i8*, ...) @printf(i8* %fmt$params)
-          ret i32 %status
-        }
+    define i32 @main(i8* %fmt$params) #0 {
+    entry:
+      %status = call i32 (i8*, ...) @printf(i8* %fmt$params)
+      ret i32 %status
+    }
 
-        attributes #0 = { alwaysinline nounwind ssp uwtable }
-        """
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """
+    # (the system is chosen by what is made, not here: this runs for the host. Both are in the body, and only one is compiled)
+    return quote
+        if target_iswindows()
+            Base.llvmcall(($ucrt, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...)
+        else
+            Base.llvmcall(($posix, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...)
+        end
     end
-    return :(Base.llvmcall(($ir, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...))
 end
 
 @generated function fprintf_raw(fp::Ptr{FILE}, fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
     params = join((", $(llvmtype(T)) %a$i" for (i, T) in enumerate(args)))
-    ir = if Sys.iswindows()
-        ucrt_vfprintf_ir(Tuple{args...}, N, true)
-    else
-        """
-        declare i32 @fprintf(i8* noalias nocapture, i8*, ...)
+    ucrt = ucrt_vfprintf_ir(Tuple{args...}, N, true)
+    posix = """
+    declare i32 @fprintf(i8* noalias nocapture, i8*, ...)
 
-        define i32 @main(i8* %fp, i8* %fmt$params) #0 {
-        entry:
-          %status = call i32 (i8*, i8*, ...) @fprintf(i8* %fp, i8* %fmt$params)
-          ret i32 %status
-        }
+    define i32 @main(i8* %fp, i8* %fmt$params) #0 {
+    entry:
+      %status = call i32 (i8*, i8*, ...) @fprintf(i8* %fp, i8* %fmt$params)
+      ret i32 %status
+    }
 
-        attributes #0 = { alwaysinline nounwind ssp uwtable }
-        """
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """
+    return quote
+        if target_iswindows()
+            Base.llvmcall(($ucrt, "main"), Int32, Tuple{Ptr{FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...)
+        else
+            Base.llvmcall(($posix, "main"), Int32, Tuple{Ptr{FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...)
+        end
     end
-    return :(Base.llvmcall(($ir, "main"), Int32, Tuple{Ptr{FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...))
 end
 
 # UCRT prints `%p` as 16 zero-padded hex digits, without a `0x` (and `(nil)` is `0000000000000000`), unlike glibc and
@@ -147,19 +154,19 @@ end
 # These two are `@noinline` on purpose: they only take pointers and numbers, so the strings that are arguments of
 # `printf` can stay on the stack (as they do when `printf` is inlined and C is called directly), while a stack buffer
 # in the body of `printf` itself keeps the compiler from inlining it, which would make its arguments heap-allocated
-@static if Sys.iswindows()
-    @noinline function printf_c(fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
-        buf = MemoryBuffer{FMTBUFSIZE, UInt8}(undef)
-        GC.@preserve buf printf_raw(ucrt_fixfmt(fmt, pointer(buf), FMTBUFSIZE), args...)
-    end
-    @noinline function fprintf_c(fp::Ptr{FILE}, fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
-        buf = MemoryBuffer{FMTBUFSIZE, UInt8}(undef)
-        GC.@preserve buf fprintf_raw(fp, ucrt_fixfmt(fmt, pointer(buf), FMTBUFSIZE), args...)
-    end
-else
-    const printf_c = printf_raw
-    const fprintf_c = fprintf_raw
+# (for Windows: a function of its own, which is not inlined; and for the other systems the call is `printf_raw`, which is inlined)
+@noinline function printf_windows(fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
+    buf = MemoryBuffer{FMTBUFSIZE, UInt8}(undef)
+    GC.@preserve buf printf_raw(ucrt_fixfmt(fmt, pointer(buf), FMTBUFSIZE), args...)
 end
+@noinline function fprintf_windows(fp::Ptr{FILE}, fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N}
+    buf = MemoryBuffer{FMTBUFSIZE, UInt8}(undef)
+    GC.@preserve buf fprintf_raw(fp, ucrt_fixfmt(fmt, pointer(buf), FMTBUFSIZE), args...)
+end
+@inline printf_c(fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N} =
+    target_iswindows() ? printf_windows(fmt, args...) : printf_raw(fmt, args...)
+@inline fprintf_c(fp::Ptr{FILE}, fmt::Ptr{UInt8}, args::Vararg{CArgument, N}) where {N} =
+    target_iswindows() ? fprintf_windows(fp, fmt, args...) : fprintf_raw(fp, fmt, args...)
 
 # The call of `printf_c` (or `fprintf_c`) with the arguments converted to what C takes: a string is its pointer,
 # which only stays valid if the string is kept alive (`GC.@preserve`) while C uses it. Written out for the types of the

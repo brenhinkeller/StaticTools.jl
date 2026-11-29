@@ -244,9 +244,9 @@
     10
     ```
     """
-@static if Sys.isbsd()
-    @inline function stdoutp()
-        @assert Int===Int64
+@inline function stdoutp()
+    @assert Int===Int64
+    if target_isbsd()
         Base.llvmcall(("""
         @__stdoutp = external global i8*
 
@@ -258,10 +258,7 @@
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-elseif Sys.iswindows()
-    @inline function stdoutp()
-        @assert Int===Int64
+    elseif target_iswindows()
         Base.llvmcall(("""
         declare i8* @__acrt_iob_func(i32 noundef)
 
@@ -273,10 +270,7 @@ elseif Sys.iswindows()
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-else
-    @inline function stdoutp()
-        @assert Int===Int64
+    else
         Base.llvmcall(("""
         @stdout = external global i8*
 
@@ -310,9 +304,9 @@ end
     10
     ```
     """
-@static if Sys.isbsd()
-    @inline function stderrp()
-        @assert Int===Int64
+@inline function stderrp()
+    @assert Int===Int64
+    if target_isbsd()
         Base.llvmcall(("""
         @__stderrp = external global i8*
 
@@ -324,10 +318,7 @@ end
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-elseif Sys.iswindows()
-    @inline function stderrp()
-        @assert Int===Int64
+    elseif target_iswindows()
         Base.llvmcall(("""
         declare i8* @__acrt_iob_func(i32 noundef)
 
@@ -339,10 +330,7 @@ elseif Sys.iswindows()
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-else
-    @inline function stderrp()
-        @assert Int===Int64
+    else
         Base.llvmcall(("""
         @stderr = external global i8*
 
@@ -372,9 +360,9 @@ end
     Ptr{StaticTools.FILE} @0x00007fffc92b9110
     ```
     """
-@static if Sys.isbsd()
-    @inline function stdinp()
-        @assert Int===Int64
+@inline function stdinp()
+    @assert Int===Int64
+    if target_isbsd()
         Base.llvmcall(("""
         @__stdinp = external global i8*
 
@@ -386,10 +374,7 @@ end
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-elseif Sys.iswindows()
-    @inline function stdinp()
-        @assert Int===Int64
+    elseif target_iswindows()
         Base.llvmcall(("""
         declare i8* @__acrt_iob_func(i32 noundef)
 
@@ -401,10 +386,7 @@ elseif Sys.iswindows()
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
-    end
-else
-    @inline function stdinp()
-        @assert Int===Int64
+    else
         Base.llvmcall(("""
         @stdin = external global i8*
 
@@ -961,13 +943,12 @@ end
     @inline printf(s) = GC.@preserve s printf(pointer(s))
     @inline printf(fp::Ptr{FILE}, s::MallocString) = printf(fp, pointer(s))
     @inline printf(fp::Ptr{FILE}, s) = GC.@preserve s printf(fp, pointer(s))
-    @static if Sys.iswindows()
-        # `printf` is not available in the C runtime that provides the rest of the file IO (see `printfvariadic.jl`)
-        @inline printf(s::Ptr{UInt8}) = printf_c(s)
-        @inline printf(fp::Ptr{FILE}, s::Ptr{UInt8}) = fp == C_NULL ? Int32(-1) : fprintf_c(fp, s)
-    else
-        @inline function printf(s::Ptr{UInt8})
-            @assert Int===Int64
+    # (`printf` is not available in the C runtime of Windows that provides the rest of the file IO: see `printfvariadic.jl`)
+    @inline function printf(s::Ptr{UInt8})
+        @assert Int===Int64
+        if target_iswindows()
+            printf_c(s)
+        else
             Base.llvmcall(("""
             ; External declaration of the printf function
             declare i32 @printf(i8* noalias nocapture, ...)
@@ -981,9 +962,13 @@ end
             attributes #0 = { alwaysinline nounwind ssp uwtable }
             """, "main"), Int32, Tuple{Ptr{UInt8}}, s)
         end
-        @inline function printf(fp::Ptr{FILE}, s::Ptr{UInt8})
-            @assert Int===Int64
-            fp == C_NULL && return Int32(-1)
+    end
+    @inline function printf(fp::Ptr{FILE}, s::Ptr{UInt8})
+        @assert Int===Int64
+        fp == C_NULL && return Int32(-1)
+        if target_iswindows()
+            fprintf_c(fp, s)
+        else
             Base.llvmcall(("""
             ; External declaration of the fprintf function
             declare i32 @fprintf(i8* noalias nocapture, i8*, ...)

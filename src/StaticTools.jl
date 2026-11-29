@@ -11,6 +11,11 @@ module StaticTools
     struct FILE end # Plain struct to denote and dispatch on file pointers
     struct DYLIB end # Plain struct to denote and dispatch pointers to dlopen'd shlibs
 
+    # StaticCompiler.@device_override -able stubs to specify target OS
+    @inline target_iswindows() = Sys.iswindows()
+    @inline target_isapple() = Sys.isapple()
+    @inline target_isbsd() = Sys.isbsd()
+
     # String handling
     include("abstractstaticstring.jl")  # Shared string infrastructure
     include("unescape.jl")      # You don't want to know
