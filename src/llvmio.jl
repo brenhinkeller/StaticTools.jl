@@ -259,17 +259,33 @@
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
     elseif target_iswindows()
-        Base.llvmcall(("""
-        declare i8* @__acrt_iob_func(i32 noundef)
+        if target_isucrt()
+            Base.llvmcall(("""
+            declare i8* @__acrt_iob_func(i32 noundef)
 
-        define i8* @main() #0 {
-        entry:
-          %ptr = call i8* @__acrt_iob_func(i32 noundef 1)
-          ret i8* %ptr
-        }
+            define i8* @main() #0 {
+            entry:
+              %ptr = call i8* @__acrt_iob_func(i32 noundef 1)
+              ret i8* %ptr
+            }
 
-        attributes #0 = { alwaysinline nounwind ssp uwtable }
-        """, "main"), Ptr{FILE}, Tuple{})
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        else
+            # (`msvcrt`: the streams are the elements of the array that `__iob_func()` gives, of 48 bytes each)
+            Base.llvmcall(("""
+            declare i8* @__iob_func()
+
+            define i8* @main() #0 {
+            entry:
+              %base = call i8* @__iob_func()
+              %ptr = getelementptr inbounds i8, i8* %base, i64 48
+              ret i8* %ptr
+            }
+
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        end
     else
         Base.llvmcall(("""
         @stdout = external global i8*
@@ -319,17 +335,33 @@ end
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
     elseif target_iswindows()
-        Base.llvmcall(("""
-        declare i8* @__acrt_iob_func(i32 noundef)
+        if target_isucrt()
+            Base.llvmcall(("""
+            declare i8* @__acrt_iob_func(i32 noundef)
 
-        define i8* @main() #0 {
-        entry:
-          %ptr = call i8* @__acrt_iob_func(i32 noundef 2)
-          ret i8* %ptr
-        }
+            define i8* @main() #0 {
+            entry:
+              %ptr = call i8* @__acrt_iob_func(i32 noundef 2)
+              ret i8* %ptr
+            }
 
-        attributes #0 = { alwaysinline nounwind ssp uwtable }
-        """, "main"), Ptr{FILE}, Tuple{})
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        else
+            # (`msvcrt`: the streams are the elements of the array that `__iob_func()` gives, of 48 bytes each)
+            Base.llvmcall(("""
+            declare i8* @__iob_func()
+
+            define i8* @main() #0 {
+            entry:
+              %base = call i8* @__iob_func()
+              %ptr = getelementptr inbounds i8, i8* %base, i64 96
+              ret i8* %ptr
+            }
+
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        end
     else
         Base.llvmcall(("""
         @stderr = external global i8*
@@ -375,17 +407,33 @@ end
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Ptr{FILE}, Tuple{})
     elseif target_iswindows()
-        Base.llvmcall(("""
-        declare i8* @__acrt_iob_func(i32 noundef)
+        if target_isucrt()
+            Base.llvmcall(("""
+            declare i8* @__acrt_iob_func(i32 noundef)
 
-        define i8* @main() #0 {
-        entry:
-          %ptr = call i8* @__acrt_iob_func(i32 noundef 0)
-          ret i8* %ptr
-        }
+            define i8* @main() #0 {
+            entry:
+              %ptr = call i8* @__acrt_iob_func(i32 noundef 0)
+              ret i8* %ptr
+            }
 
-        attributes #0 = { alwaysinline nounwind ssp uwtable }
-        """, "main"), Ptr{FILE}, Tuple{})
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        else
+            # (`msvcrt`: the streams are the elements of the array that `__iob_func()` gives, of 48 bytes each)
+            Base.llvmcall(("""
+            declare i8* @__iob_func()
+
+            define i8* @main() #0 {
+            entry:
+              %base = call i8* @__iob_func()
+              %ptr = getelementptr inbounds i8, i8* %base, i64 0
+              ret i8* %ptr
+            }
+
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{FILE}, Tuple{})
+        end
     else
         Base.llvmcall(("""
         @stdin = external global i8*

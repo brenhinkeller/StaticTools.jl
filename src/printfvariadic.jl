@@ -84,7 +84,7 @@ end
     """
     # (the system is chosen by what is made, not here: this runs for the host. Both are in the body, and only one is compiled)
     return quote
-        if target_iswindows()
+        if target_iswindows() && target_isucrt() # (the other C library of Windows, `msvcrt`, has `printf` and `fprintf`)
             Base.llvmcall(($ucrt, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...)
         else
             Base.llvmcall(($posix, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...)
@@ -107,7 +107,7 @@ end
     attributes #0 = { alwaysinline nounwind ssp uwtable }
     """
     return quote
-        if target_iswindows()
+        if target_iswindows() && target_isucrt() # (the other C library of Windows, `msvcrt`, has `printf` and `fprintf`)
             Base.llvmcall(($ucrt, "main"), Int32, Tuple{Ptr{FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...)
         else
             Base.llvmcall(($posix, "main"), Int32, Tuple{Ptr{FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...)

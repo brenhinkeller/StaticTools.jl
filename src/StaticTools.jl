@@ -11,10 +11,37 @@ module StaticTools
     struct FILE end # Plain struct to denote and dispatch on file pointers
     struct DYLIB end # Plain struct to denote and dispatch pointers to dlopen'd shlibs
 
-    # StaticCompiler.@device_override -able stubs to specify target OS
+    # StaticCompiler.@device_override -able stubs to specify properties of the target system
     @inline target_iswindows() = Sys.iswindows()
     @inline target_isapple() = Sys.isapple()
     @inline target_isbsd() = Sys.isbsd()
+    @inline target_isucrt() = HOST_ISUCRT
+    function host_isucrt()
+        Sys.iswindows() || return false
+        try
+            address = Base.llvmcall(("""
+            declare i32 @fclose(i8*)
+
+            define i8* @main() #0 {
+            entry:
+              ret i8* bitcast (i32 (i8*)* @fclose to i8*)
+            }
+
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Ptr{Cvoid}, Tuple{})
+            module_handle = Ref{Ptr{Cvoid}}(C_NULL)
+            ok = ccall(:GetModuleHandleExA, stdcall, Int32, (UInt32, Ptr{Cvoid}, Ptr{Ptr{Cvoid}}), 0x00000006, address, module_handle)
+            ok == 0 && return true
+            buffer = zeros(UInt8, 1024)
+            n = ccall(:GetModuleFileNameA, stdcall, UInt32, (Ptr{Cvoid}, Ptr{UInt8}, UInt32), module_handle[], buffer, 1024)
+            n == 0 && return true
+            name = lowercase(String(buffer[1:n]))
+            return !occursin("msvcrt", name) || occursin("ucrt", name)
+        catch
+            return true
+        end
+    end
+    const HOST_ISUCRT = host_isucrt()
 
     # String handling
     include("abstractstaticstring.jl")  # Shared string infrastructure

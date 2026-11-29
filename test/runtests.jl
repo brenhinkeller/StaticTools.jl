@@ -18,8 +18,7 @@ const GROUP = get(ENV, "GROUP", "Default")
     @testset "StackArray" begin include("teststackarray.jl") end
     @testset "StaticLinearAlgebra" begin include("teststaticlinearalgebra.jl") end
     @testset "StaticRNG" begin include("teststaticrng.jl") end
-    @testset "static_type" begin include("teststatic_type.jl") end
-    @testset "static_type" begin include("teststatic_type.jl") end
+    @testset "`static_type`" begin include("teststatic_type.jl") end
 end
 
 # Setup
