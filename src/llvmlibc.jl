@@ -284,6 +284,113 @@ end
 
 """
 ```julia
+time_ns()
+realtime_ns()
+```
+The clocks of the system, in nanoseconds, as `UInt64`s, accessed by direct StaticCompiler-safe `llvmcall`: `time_ns` is the
+monotonic clock (it counts from some moment that the system chooses, and never goes back, as `Base.time_ns` does), and
+`realtime_ns` the time of day since the beginning of the Unix epoch (00:00:00 UTC, January 1, 1970), which is more precise than
+`StaticTools.time`.
+
+These are `clock_gettime` of libc (`CLOCK_MONOTONIC` and `CLOCK_REALTIME`) and, on Windows, which has no `clock_gettime`,
+`QueryPerformanceCounter` and `GetSystemTimePreciseAsFileTime` of kernel32. (Not exported: the first has the name of
+a function of `Base`.)
+
+## Examples
+```julia
+julia> t = StaticTools.time_ns(); usleep(1000); StaticTools.time_ns() - t
+0x00000000001215ef
+
+julia> StaticTools.realtime_ns()
+0x17e5b3f2d1a4c0e8
+```
+"""
+@inline function time_ns()
+    if target_iswindows()
+        counter, frequency = windows_performance_counter(), windows_performance_frequency()
+        # (the seconds and the rest apart: the product of the counter and 10^9 does not fit in 64 bits for long)
+        seconds, rest = divrem(counter, frequency)
+        return UInt64(seconds) * UInt64(1_000_000_000) + UInt64(rest) * UInt64(1_000_000_000) ÷ UInt64(frequency)
+    else
+        return clock_gettime_ns(target_isapple() ? Int32(6) : target_isbsd() ? Int32(4) : Int32(1))
+    end
+end
+@inline function realtime_ns()
+    if target_iswindows()
+        # (the file time of the system is in units of 100 ns since 1601: moved to 1970)
+        return UInt64(windows_file_time() - 116444736000000000) * UInt64(100)
+    else
+        return clock_gettime_ns(Int32(0))
+    end
+end
+
+# `clock_gettime` of libc for the clock `id`, in nanoseconds
+@inline function clock_gettime_ns(id::Int32)
+    @assert Int===Int64
+    Base.llvmcall(("""
+    ; External declaration of the `clock_gettime` function
+    declare i32 @clock_gettime(i32, i64*)
+
+    define i64 @main(i32 %id) #0 {
+    entry:
+      %ts = alloca i64, i32 2
+      %status = call i32 (i32, i64*) @clock_gettime(i32 %id, i64* %ts)
+      %nsp = getelementptr i64, i64* %ts, i64 1
+      %sec = load i64, i64* %ts
+      %nsec = load i64, i64* %nsp
+      %ns = mul i64 %sec, 1000000000
+      %total = add i64 %ns, %nsec
+      ret i64 %total
+    }
+
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """, "main"), UInt64, Tuple{Int32}, id)
+end
+
+# The clocks of Windows (kernel32): each takes a pointer to a 64-bit number and fills it
+@inline function windows_performance_counter()
+    Base.llvmcall(("""
+    declare i32 @QueryPerformanceCounter(i64*)
+    define i64 @main() #0 {
+    entry:
+      %value = alloca i64
+      %status = call i32 (i64*) @QueryPerformanceCounter(i64* %value)
+      %counter = load i64, i64* %value
+      ret i64 %counter
+    }
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """, "main"), Int64, Tuple{})
+end
+@inline function windows_performance_frequency()
+    Base.llvmcall(("""
+    declare i32 @QueryPerformanceFrequency(i64*)
+    define i64 @main() #0 {
+    entry:
+      %value = alloca i64
+      %status = call i32 (i64*) @QueryPerformanceFrequency(i64* %value)
+      %frequency = load i64, i64* %value
+      ret i64 %frequency
+    }
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """, "main"), Int64, Tuple{})
+end
+@inline function windows_file_time()
+    Base.llvmcall(("""
+    declare void @GetSystemTimePreciseAsFileTime(i64*)
+    define i64 @main() #0 {
+    entry:
+      %value = alloca i64
+      call void (i64*) @GetSystemTimePreciseAsFileTime(i64* %value)
+      %time = load i64, i64* %value
+      ret i64 %time
+    }
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """, "main"), Int64, Tuple{})
+end
+
+
+"""
+```julia
 usleep(μsec::Integer)
 ```
 Libc `usleep` function, accessed by direct StaticCompiler-safe `llvmcall`.
@@ -593,8 +700,8 @@ dlopen(name::AbstractString, flag=RTLD_LOCAL|RTLD_LAZY)
 ```
 Libc `dlopen` function, accessed by direct `llvmcall`.
 
-On Windows, which has no `dlopen`, `dlopen`, `dlsym` and `dlclose` are `LoadLibraryA`, `GetProcAddress` and `FreeLibrary` of
-kernel32, for a `.dll`: `flag` is not used, `dlclose` returns `0` on success, and `RTLD_DEFAULT` finds nothing.
+On Windows, which has no `dlopen`, `dlopen`, `dlsym` and `dlclose` are `LoadLibraryExA` (with an altered search path, so that the libraries
+that a library needs are found where it is), `GetProcAddress` and `FreeLibrary` of kernel32, for a `.dll`: `flag` is not used, `dlclose` returns `0` on success, and `RTLD_DEFAULT` finds nothing.
 
 Returns a handle (pointer) to a `.so`/`.dylib` shared library specified by
 `name` opened with the mode or combination of modes specified by `flag`.
@@ -647,14 +754,16 @@ end
 @inline function dlopen(name::Ptr{UInt8}, flag::Int32)
     @assert Int===Int64
     if target_iswindows()
-        # (Windows has `LoadLibraryA` of kernel32 and not `dlopen`: it has no flags like these, so `flag` is not used)
+        # (Windows has `LoadLibraryExA` of kernel32 and not `dlopen`: it has no flags like these, so `flag` is not used. It is
+        # called with `LOAD_WITH_ALTERED_SEARCH_PATH` (8), as Julia's own `dlopen` does: for a library given by its path,
+        # the libraries that it needs are looked for where it is, and not only where the program is and in the system's folders)
         Base.llvmcall(("""
-        ; External declaration of the LoadLibraryA function
-        declare i8* @LoadLibraryA(i8*)
+        ; External declaration of the LoadLibraryExA function
+        declare i8* @LoadLibraryExA(i8*, i8*, i32)
 
         define i8* @main(i8* %name) #0 {
         entry:
-          %fp = call i8* (i8*) @LoadLibraryA(i8* %name)
+          %fp = call i8* (i8*, i8*, i32) @LoadLibraryExA(i8* %name, i8* null, i32 8)
           ret i8* %fp
         }
 
@@ -820,6 +929,111 @@ julia> StaticTools.dlclose(lib)
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Int32, Tuple{Ptr{DYLIB}}, handle)
+    end
+end
+
+## --- Entropy and time
+
+"""
+```julia
+getentropy(buffer::Ptr{UInt8}, n::Integer)
+```
+Fill `n` bytes of `buffer` with random bytes from the system, by the libc `getentropy` (at most 256 bytes at a time, as that has
+it), or by `SystemFunction036` (`RtlGenRandom`) of advapi32 on Windows, which has no `getentropy`. Returns `0` on success,
+and `-1` on failure.
+"""
+@inline getentropy(buffer::AbstractMallocdMemory, n::Integer) = getentropy(pointer(buffer), n)
+@inline getentropy(buffer::Ptr{UInt8}, n::Integer) = getentropy(buffer, Int(n))
+@inline function getentropy(buffer::Ptr{UInt8}, n::Int)
+    @assert Int===Int64
+    if target_iswindows()
+        ok = Base.llvmcall(("""
+        ; External declaration of the `SystemFunction036` function (`RtlGenRandom`, of advapi32)
+        declare i8 @SystemFunction036(i8*, i32)
+
+        define i32 @main(i8* %buffer, i32 %n) #0 {
+        entry:
+          %ok = call i8 (i8*, i32) @SystemFunction036(i8* %buffer, i32 %n)
+          %success = icmp ne i8 %ok, 0
+          %status = select i1 %success, i32 0, i32 -1
+          ret i32 %status
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{UInt8}, Int32}, buffer, clamp(n, 0, 0x7fffffff) % Int32)
+        return ok
+    else
+        return Base.llvmcall(("""
+        ; External declaration of the `getentropy` function
+        declare i32 @getentropy(i8*, i64)
+
+        define i32 @main(i8* %buffer, i64 %n) #0 {
+        entry:
+          %status = call i32 (i8*, i64) @getentropy(i8* %buffer, i64 %n)
+          ret i32 %status
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{UInt8}, Int64}, buffer, n)
+    end
+end
+
+"""
+```julia
+gmtime_r(timep::Ptr{Int64}, result::Ptr{UInt8})
+localtime_r(timep::Ptr{Int64}, result::Ptr{UInt8})
+```
+Libc `gmtime_r` and `localtime_r`: break the time `timep` points to (seconds since the epoch, a `time_t`) into the fields of a
+`struct tm` at `result` (with room for it: 56 bytes on 64-bit systems, 36 on Windows), in UTC and in the local time zone.
+Return `result`, or `C_NULL` on failure. On Windows, which has neither, they are `_gmtime64_s` and `_localtime64_s`.
+"""
+@inline gmtime_r(timep::Ptr{Int64}, result::Ptr{UInt8}) = tm_r(timep, result, false)
+@inline localtime_r(timep::Ptr{Int64}, result::Ptr{UInt8}) = tm_r(timep, result, true)
+@inline function tm_r(timep::Ptr{Int64}, result::Ptr{UInt8}, local_time::Bool)
+    @assert Int===Int64
+    if target_iswindows()
+        status = if local_time
+            Base.llvmcall(("""
+            declare i32 @_localtime64_s(i8*, i64*)
+            define i32 @main(i8* %result, i64* %timep) #0 {
+            entry:
+              %status = call i32 (i8*, i64*) @_localtime64_s(i8* %result, i64* %timep)
+              ret i32 %status
+            }
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Int32, Tuple{Ptr{UInt8}, Ptr{Int64}}, result, timep)
+        else
+            Base.llvmcall(("""
+            declare i32 @_gmtime64_s(i8*, i64*)
+            define i32 @main(i8* %result, i64* %timep) #0 {
+            entry:
+              %status = call i32 (i8*, i64*) @_gmtime64_s(i8* %result, i64* %timep)
+              ret i32 %status
+            }
+            attributes #0 = { alwaysinline nounwind ssp uwtable }
+            """, "main"), Int32, Tuple{Ptr{UInt8}, Ptr{Int64}}, result, timep)
+        end
+        return status == 0 ? result : Ptr{UInt8}(C_NULL)
+    elseif local_time
+        return Base.llvmcall(("""
+        declare i8* @localtime_r(i64*, i8*)
+        define i8* @main(i64* %timep, i8* %result) #0 {
+        entry:
+          %tm = call i8* (i64*, i8*) @localtime_r(i64* %timep, i8* %result)
+          ret i8* %tm
+        }
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{UInt8}, Tuple{Ptr{Int64}, Ptr{UInt8}}, timep, result)
+    else
+        return Base.llvmcall(("""
+        declare i8* @gmtime_r(i64*, i8*)
+        define i8* @main(i64* %timep, i8* %result) #0 {
+        entry:
+          %tm = call i8* (i64*, i8*) @gmtime_r(i64* %timep, i8* %result)
+          ret i8* %tm
+        }
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Ptr{UInt8}, Tuple{Ptr{Int64}, Ptr{UInt8}}, timep, result)
     end
 end
 

@@ -118,3 +118,26 @@
     @test StaticTools.llvmtype_internal(:(Ptr{Float32})) == :("float*")
     @test StaticTools.llvmtype_internal(:(Ptr{Float16})) == :("half*")
     @test StaticTools.llvmtype_internal(:UInt) == StaticTools.llvmtype_external(:UInt) == ((Int==Int64) ? :i64 : :i32)
+
+# The path of the running program (here, Julia's)
+@testset "Path of the running program" begin
+    capacity = 4096
+    buffer = MallocString(undef, capacity)
+    n = executable_path!(pointer(buffer), capacity)
+    @test n > 0
+    path = unsafe_string(pointer(buffer), n)
+    @test isfile(path)
+    @test startswith(lowercase(basename(path)), "julia")
+    @test executable_path!(buffer, capacity) == n # (a `MallocString` is a buffer too)
+    # (a path that does not fit is not given)
+    @test executable_path!(pointer(buffer), 4) == 0
+    @test executable_path!(pointer(buffer), 0) == 0
+    # in a string of its own, to be freed
+    s = executable_path()
+    @test unsafe_string(pointer(s)) == path
+    free(s)
+    # its folder
+    m = program_directory!(buffer, capacity)
+    @test m > 0 && unsafe_string(pointer(buffer), m) == dirname(path)
+    free(buffer)
+end

@@ -1044,4 +1044,51 @@ end
         return length(s) % Int32
     end
 
+## --- Paths: the folder of the running program
+
+"""
+```julia
+parent_directory!(buffer::Ptr{UInt8}, n::Integer)
+```
+Cut the path of `n` bytes in `buffer` up to its last separator (`/`, and `\\` on Windows), in place: the separator is replaced by the
+end of the string, and the length of what is left is returned. Does not allocate. For a path that is only a root (`/x`), the
+result is `/`; for one with no separator (`x`), it is `.`.
+
+See also: `executable_path!`, `program_directory!`
+"""
+@inline parent_directory!(buffer::AbstractMallocdMemory, n::Integer) = parent_directory!(pointer(buffer), n)
+@inline parent_directory!(buffer::Ptr{UInt8}, n::Integer) = parent_directory!(buffer, Int(n))
+@inline function parent_directory!(buffer::Ptr{UInt8}, n::Int)
+    k = n
+    while k > 0
+        b = unsafe_load(buffer, k)
+        (b == UInt8('/') || (target_iswindows() && b == UInt8('\\'))) && break
+        k -= 1
+    end
+    if k > 1
+        unsafe_store!(buffer, 0x00, k)
+        return k - 1
+    elseif k == 1
+        unsafe_store!(buffer, 0x00, 2)
+        return 1
+    else
+        unsafe_store!(buffer, UInt8('.'), 1)
+        unsafe_store!(buffer, 0x00, 2)
+        return 1
+    end
+end
+
+"""
+```julia
+program_directory!(buffer::Ptr{UInt8}, capacity::Integer)
+```
+Write the folder of the running program to `buffer` as a null-terminated string and return its length, or `0` if the path
+of the program is not known (see `executable_path!` and `parent_directory!`). Does not allocate.
+"""
+@inline program_directory!(buffer::AbstractMallocdMemory, capacity::Integer) = program_directory!(pointer(buffer), capacity)
+@inline function program_directory!(buffer::Ptr{UInt8}, capacity::Integer)
+    n = executable_path!(buffer, capacity)
+    return n == 0 ? 0 : parent_directory!(buffer, n)
+end
+
 ## ---

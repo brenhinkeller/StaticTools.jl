@@ -377,3 +377,104 @@ function llvmtype_internal(t)
     t === :Nothing && return :void
     error("No corresponding LLVM IR type to \"$t\"")
 end
+
+## --- The running program
+
+"""
+```julia
+executable_path!(buffer::Ptr{UInt8}, capacity::Integer)
+```
+Write the path of the running program, as a null-terminated string, to `buffer` (which has room for `capacity` bytes), and
+return its length (without the terminator), or `0` if the system does not say or the path does not fit. Does not allocate:
+the memory is the caller's (a `StackArray`, a `MallocArray`, ...), so there is nothing to free. For a longer path, call it again
+with a larger buffer.
+
+The path is that of the file of the program: `/proc/self/exe` on Linux, `_NSGetExecutablePath` on macOS and
+`GetModuleFileNameA` on Windows (where it has `\` as separators).
+
+See also: `executable_path`, `parent_directory!`, `program_directory!`
+
+## Examples
+```julia
+julia> buffer = MallocArray{UInt8}(undef, 1024);
+
+julia> n = executable_path!(pointer(buffer), 1024)
+27
+
+julia> free(buffer)
+```
+"""
+@inline executable_path!(buffer::AbstractMallocdMemory, capacity::Integer) = executable_path!(pointer(buffer), capacity)
+@inline executable_path!(buffer::Ptr{UInt8}, capacity::Integer) = executable_path!(buffer, Int(capacity))
+@inline function executable_path!(buffer::Ptr{UInt8}, capacity::Int)
+    @assert Int===Int64
+    capacity > 1 || return 0
+    if target_iswindows()
+        size = clamp(capacity, 0, 0x7fffffff) % Int32
+        n = Base.llvmcall(("""
+        ; External declaration of the `GetModuleFileNameA` function (of kernel32)
+        declare i32 @GetModuleFileNameA(i8*, i8*, i32)
+
+        define i32 @main(i8* %buffer, i32 %size) #0 {
+        entry:
+          %n = call i32 (i8*, i8*, i32) @GetModuleFileNameA(i8* null, i8* %buffer, i32 %size)
+          ret i32 %n
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{UInt8}, Int32}, buffer, size)
+        # (a path that does not fit is truncated, with `n == size`, and not ended)
+        return n == 0 || n >= size ? 0 : Int(n)
+    elseif target_isapple()
+        status = Base.llvmcall(("""
+        ; External declaration of the `_NSGetExecutablePath` function
+        declare i32 @_NSGetExecutablePath(i8*, i32*)
+
+        define i32 @main(i8* %buffer, i32 %size) #0 {
+        entry:
+          %sizep = alloca i32
+          store i32 %size, i32* %sizep
+          %status = call i32 (i8*, i32*) @_NSGetExecutablePath(i8* %buffer, i32* %sizep)
+          ret i32 %status
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int32, Tuple{Ptr{UInt8}, Int32}, buffer, clamp(capacity, 0, 0x7fffffff) % Int32)
+        return status == 0 ? Int(strlen(buffer)) : 0
+    else
+        path = c"/proc/self/exe"
+        n = GC.@preserve path Base.llvmcall(("""
+        ; External declaration of the `readlink` function
+        declare i64 @readlink(i8*, i8*, i64)
+
+        define i64 @main(i8* %path, i8* %buffer, i64 %size) #0 {
+        entry:
+          %n = call i64 (i8*, i8*, i64) @readlink(i8* %path, i8* %buffer, i64 %size)
+          ret i64 %n
+        }
+
+        attributes #0 = { alwaysinline nounwind ssp uwtable }
+        """, "main"), Int64, Tuple{Ptr{UInt8}, Ptr{UInt8}, Int64}, pointer(path), buffer, capacity - 1)
+        # (`readlink` does not end the string, and a path that does not fit is cut at the size, which is the one that was given less one)
+        (n < 0 || n >= capacity - 1) && return 0
+        unsafe_store!(buffer, 0x00, n + 1)
+        return Int(n)
+    end
+end
+
+"""
+```julia
+executable_path(capacity=4096)
+```
+The path of the running program (see `executable_path!`) as a `MallocString`, which is to be `free`d. The string is
+empty (`sizeof(s) == 1`) if the path is not known or longer than `capacity`.
+"""
+@inline function executable_path(capacity::Int=4096)
+    buffer = MallocString(undef, capacity)
+    n = executable_path!(pointer(buffer), capacity)
+    s = MallocString(undef, n + 1)
+    memcpy!(pointer(s), pointer(buffer), n)
+    unsafe_store!(pointer(s), 0x00, n + 1)
+    free(buffer)
+    return s
+end

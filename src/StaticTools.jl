@@ -97,6 +97,9 @@ module StaticTools
     export stdinp, stdoutp, stderrp                                             # File pointers
     export fopen, fclose, ftell, frewind, fseek, SEEK_SET, SEEK_CUR, SEEK_END   # File open, close, seek
     export usleep                                                               # Other libc utility functions
+    export getentropy, gmtime_r, localtime_r                                    # Entropy and time
+    export executable_path!, executable_path                                    # Path of the running program
+    export parent_directory!, program_directory!                                # Folder of a path, and of the running program
     export newline, putchar, getchar, getc, puts, gets!, readline!              # Char & String IO
     export fwrite, fread!                                                       # String and Binary IO
     export unsafe_mallocstring, strlen                                          # String management

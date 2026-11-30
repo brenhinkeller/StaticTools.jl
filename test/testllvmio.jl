@@ -247,3 +247,23 @@
     @test length(read(nofp, MallocString)) == 0
     @test length(read(nofp, MallocArray{Int})) == 0
     @test length(parsedlm(c"this_file_does_not_exist.txt", ',')) == 0
+
+@testset "Parent directory of a path, in place" begin
+    function cut(path)
+        buffer = MallocString(undef, 64)
+        for (i, b) in enumerate(codeunits(path))
+            unsafe_store!(pointer(buffer), b, i)
+        end
+        unsafe_store!(pointer(buffer), 0x00, length(path) + 1)
+        n = parent_directory!(pointer(buffer), length(path))
+        result = unsafe_string(pointer(buffer), n)
+        free(buffer)
+        return result
+    end
+    @test cut("/usr/bin/julia") == "/usr/bin"
+    @test cut("/julia") == "/"
+    @test cut("julia") == "."
+    @test cut("a/b") == "a"
+    # (the other separator is Windows's)
+    @test cut("C:\\julia\\bin\\julia.exe") == (Sys.iswindows() ? "C:\\julia\\bin" : ".")
+end

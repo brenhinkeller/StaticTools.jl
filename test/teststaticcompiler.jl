@@ -467,6 +467,32 @@ end
     @test isa(status, Base.Process) && status.exitcode == 0
 end end
 
+## --- Folder of the running program
+
+let
+    cleanup("program_directory", "program_directory.exe")
+    status = -1
+    try
+        status = run(`$jlpath --startup=no --compile=min $testpath/scripts/program_directory.jl`)
+    catch e
+        @warn "Could not compile $testpath/scripts/program_directory.jl"
+        println(e)
+    end
+    @test isa(status, Base.Process)
+    @test isa(status, Base.Process) && status.exitcode == 0
+
+    # Run: it says where it is (this folder)
+    println("Program directory:")
+    out = ""
+    try
+        out = readchomp(`./program_directory`)
+    catch e
+        @warn "Could not run $(scratch)/program_directory"
+        println(e)
+    end
+    @test !isempty(out) && realpath(out) == realpath(scratch)
+end
+
 ## --- Clean up
 
 cd(testpath)
