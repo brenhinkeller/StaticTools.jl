@@ -29,12 +29,12 @@ jobs:
           - ubuntu-latest
           - windows-latest
         arch:
-          - x64
+          - default
         group:
           - Integration
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v1
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
