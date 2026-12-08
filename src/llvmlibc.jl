@@ -1037,4 +1037,41 @@ Return `result`, or `C_NULL` on failure. On Windows, which has neither, they are
     end
 end
 
+## --- Stopping the program
+
+"""
+```julia
+StaticTools.unreachable() -> Union{}
+```
+LLVM's `unreachable`. The compiler is told that nothing can ever follow it, 
+so a function that ends in it is inferred to be `Union{}` (as `Base.error` is).
+    
+See also: `StaticTools.exit`.
+"""
+@inline unreachable() = Base.llvmcall("unreachable", Union{}, Tuple{})
+
+"""
+```julia
+StaticTools.exit(status::Integer) -> Union{}
+```
+Libc `exit`, accessed by direct StaticCompiler-safe `llvmcall`, and followed by `unreachable`.
+Stops the program with exit code `status`. 
+
+Due to the subsequent `unreachable`, this function does not return,
+and is consequently inferred as `Union{}`,
+Any code that follows an `exit` is left out of the compiled program.
+
+Not exported, as this is not the same as (and not to be confused with) `Base.exit`.
+
+## Examples
+```julia
+julia> StaticTools.exit(1) # Stop the program, with exit code `1`
+```
+"""
+@inline exit(code::Integer) = exit(code % Int32)
+@inline function exit(code::Int32)
+    @symbolcall exit(code::Int32)::Nothing
+    unreachable()
+end
+
 ## ---

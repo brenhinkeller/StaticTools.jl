@@ -81,3 +81,13 @@ end
     @test abs(StaticTools.realtime_ns() / 1e9 - Base.time()) < 5 # (the same time of day as Julia's)
     @test abs(StaticTools.realtime_ns() ÷ 1_000_000_000 - StaticTools.time()) <= 1
 end
+
+# Stopping the program: `exit` does not return, and is inferred so
+@testset "exit and unreachable" begin
+    @test Base.return_types(StaticTools.exit, Tuple{Int32}) == [Union{}]
+    @test Base.return_types(StaticTools.exit, Tuple{Int}) == [Union{}]
+    @test Base.return_types(StaticTools.unreachable, Tuple{}) == [Union{}]
+    # (so that a branch that ends in it does not add a type to the result)
+    stops(x::Int) = x > 0 ? x : StaticTools.exit(1)
+    @test Base.return_types(stops, Tuple{Int}) == [Int]
+end

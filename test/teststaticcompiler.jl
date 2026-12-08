@@ -493,6 +493,26 @@ let
     @test !isempty(out) && realpath(out) == realpath(scratch)
 end
 
+## --- A program that stops with `exit`, which is `Union{}`
+
+let
+    cleanup("exit_status")
+    status = -1
+    try
+        status = run(`$jlpath --startup=no --compile=min $testpath/scripts/exit_status.jl`)
+    catch e
+        @warn "Could not compile $testpath/scripts/exit_status.jl"
+        println(e)
+    end
+    @test isa(status, Base.Process)
+    @test isa(status, Base.Process) && status.exitcode == 0
+
+    # Run: the branch that does not stop prints its number, the other stops with the status that it was given
+    @test isfile("exit_status") && readchomp(`./exit_status`) == "2"
+    p = run(ignorestatus(pipeline(`./exit_status x`; stdout = devnull)))
+    @test p.exitcode == 3
+end
+
 ## --- Clean up
 
 cd(testpath)

@@ -11,7 +11,7 @@ module StaticTools
     struct FILE end # Plain struct to denote and dispatch on file pointers
     struct DYLIB end # Plain struct to denote and dispatch pointers to dlopen'd shlibs
 
-    # StaticCompiler.@device_override -able stubs to specify properties of the target system
+    # StaticCompiler.@override -able stubs to specify properties of the target system
     @inline target_iswindows() = Sys.iswindows()
     @inline target_isapple() = Sys.isapple()
     @inline target_isbsd() = Sys.isbsd()
