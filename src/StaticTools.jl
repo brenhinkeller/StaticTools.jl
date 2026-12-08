@@ -95,12 +95,15 @@ module StaticTools
     export mfill, mzeros, mones, meye, mrand, mrandn                            # Other MallocArray functions
     export sfill, szeros, sones, seye, srand, srandn                            # Other StackArray functions
     export stdinp, stdoutp, stderrp                                             # File pointers
-    export fopen, fclose, fflush, ftell, frewind, fseek, SEEK_SET, SEEK_CUR, SEEK_END # File open, close, flush, seek
-    export usleep, getenv                                                       # Other libc utility functions
+    export fopen, fclose, fflush, ungetc, ftell, frewind, fseek, SEEK_SET, SEEK_CUR, SEEK_END # File open, close, flush, unread, seek
+    export fileno, isatty, ftruncate, pipe, dup, dup2                           # File descriptors
+    export usleep, getenv, getrlimit, RLIMIT_STACK, realtime_ns                 # Other libc utility functions
+    export abort, unreachable                                                   # Stopping the program
+    export dlerror, dladdr                                                      # Why a library was not found, and where an address is
     export getentropy, gmtime_r, localtime_r                                    # Entropy and time
     export executable_path!, executable_path                                    # Path of the running program
     export parent_directory!, program_directory!                                # Folder of a path, and of the running program
-    export newline, putchar, getchar, getc, puts, gets!, readline!              # Char & String IO
+    export newline, putchar, getchar, getc, ungetc, puts, gets!, readline!      # Char & String IO
     export fwrite, fread!                                                       # String and Binary IO
     export unsafe_mallocstring, strlen, strnlen, strcmp, strncmp, strchr, strstr, memchr # String management
     export printf, printdlm, parsedlm, argparse                                 # File parsing and formatting

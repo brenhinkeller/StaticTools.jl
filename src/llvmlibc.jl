@@ -353,25 +353,20 @@ end
 
 """
 ```julia
-time_ns()
-realtime_ns()
+StaticTools.time_ns() -> UInt64
 ```
-The clocks of the system, in nanoseconds, as `UInt64`s, accessed by direct StaticCompiler-safe `llvmcall`: `time_ns` is the
-monotonic clock (it counts from some moment that the system chooses, and never goes back, as `Base.time_ns` does), and
-`realtime_ns` the time of day since the beginning of the Unix epoch (00:00:00 UTC, January 1, 1970), which is more precise than
-`StaticTools.time`.
+The monotonic clock of the system, in nanoseconds, accessed by direct StaticCompiler-safe `llvmcall`: it counts from some
+moment that the system chooses, and never goes back, as `Base.time_ns` does.
 
-These are `clock_gettime` of libc (`CLOCK_MONOTONIC` and `CLOCK_REALTIME`) and, on Windows, which has no `clock_gettime`,
-`QueryPerformanceCounter` and `GetSystemTimePreciseAsFileTime` of kernel32. (Not exported: the first has the name of
-a function of `Base`.)
+It is `clock_gettime` of libc (`CLOCK_MONOTONIC`) and, on Windows, which has no `clock_gettime`, `QueryPerformanceCounter` of
+kernel32. (Not exported: it has the name of a function of `Base`.)
+
+See also: `StaticTools.realtime_ns`.
 
 ## Examples
 ```julia
 julia> t = StaticTools.time_ns(); usleep(1000); StaticTools.time_ns() - t
 0x00000000001215ef
-
-julia> StaticTools.realtime_ns()
-0x17e5b3f2d1a4c0e8
 ```
 """
 @inline function time_ns()
@@ -384,6 +379,23 @@ julia> StaticTools.realtime_ns()
         return clock_gettime_ns(target_isapple() ? Int32(6) : target_isbsd() ? Int32(4) : Int32(1))
     end
 end
+"""
+```julia
+StaticTools.realtime_ns() -> UInt64
+```
+The time of day, in nanoseconds since the beginning of the Unix epoch (00:00:00 UTC, January 1, 1970), accessed by direct
+StaticCompiler-safe `llvmcall`: more precise than `StaticTools.time`.
+
+It is `clock_gettime` of libc (`CLOCK_REALTIME`) and, on Windows, `GetSystemTimePreciseAsFileTime` of kernel32.
+
+See also: `StaticTools.time_ns`, `StaticTools.time`.
+
+## Examples
+```julia
+julia> StaticTools.realtime_ns()
+0x17e5b3f2d1a4c0e8
+```
+"""
 @inline function realtime_ns()
     if target_iswindows()
         # (the file time of the system is in units of 100 ns since 1601: moved to 1970)
@@ -563,6 +575,10 @@ The pointer to the value of the environment variable `name` (a zero-ended string
 value belongs to the program's environment: it is not to be freed or changed, and is not there after the variable is
 changed (`setenv` and `putenv` of C).
 
+On Windows it is the environment that the C library has, a copy that is taken when the program starts (as in any C
+program) and that `_putenv_s` changes: not what `SetEnvironmentVariable` of the system sets after that (Julia's `ENV`
+and `withenv` do), which it does not see.
+
 ## Examples
 ```julia
 julia> unsafe_string(getenv(c"HOME"))
@@ -574,6 +590,144 @@ true
 """
 @inline getenv(name) = GC.@preserve name getenv(pointer(name))
 @inline getenv(name::Ptr{UInt8}) = @symbolcall getenv(name::Ptr{UInt8})::Ptr{UInt8}
+
+"""
+```julia
+StaticTools.getpid() -> Int32
+```
+Libc `getpid` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The number of the process that is running the program.
+
+Not exported: it is not `Base.getpid` (that is `Libc.getpid`).
+
+## Examples
+```julia
+julia> StaticTools.getpid() == Libc.getpid()
+true
+```
+"""
+@inline getpid() = target_iswindows() ? @symbolcall(_getpid()::Int32) : @symbolcall(getpid()::Int32)
+
+"""
+```julia
+StaticTools.getrlimit(resource::Integer) -> (current, maximum)
+StaticTools.RLIMIT_STACK
+```
+Libc `getrlimit` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The limit of the system on a resource of the process, as the current one (that the program can raise up to the maximum)
+and the maximum, in bytes for `RLIMIT_STACK`, which is the size that the stack of the main thread can grow to. It is
+`(0, 0)` if the system did not say, and where the system has no `getrlimit` (Windows).
+
+`RLIMIT_STACK` is the number of the stack's limit, on macOS and Linux.
+
+## Examples
+```julia
+julia> cur, max = StaticTools.getrlimit(StaticTools.RLIMIT_STACK)
+(0x0000000000800000, 0x0000000003ffffff)
+```
+"""
+@inline getrlimit(resource::Integer) = getrlimit(resource % Int32)
+@inline function getrlimit(resource::Int32)
+    target_iswindows() && return (UInt64(0), UInt64(0))
+    limits = Base.RefValue((UInt64(0), UInt64(0)))
+    p = Ptr{UInt64}(Base.unsafe_convert(Ptr{Cvoid}, limits))
+    status = @symbolcall getrlimit(resource::Int32, p::Ptr{UInt64})::Int32
+    status == 0 ? limits[] : (UInt64(0), UInt64(0))
+end
+const RLIMIT_STACK = Int32(3)
+@doc (@doc getrlimit) RLIMIT_STACK
+
+## --- Ending the program
+
+"""
+```julia
+StaticTools.unreachable() -> Union{}
+```
+LLVM's `unreachable`. The compiler is told that nothing can ever follow it, 
+so a function that ends in it is inferred to be `Union{}` (as `Base.error` is).
+    
+See also: `StaticTools.exit`.
+"""
+@inline unreachable() = Base.llvmcall("unreachable", Union{}, Tuple{})
+
+"""
+```julia
+StaticTools.exit(status::Integer) -> Union{}
+```
+Libc `exit`, accessed by direct StaticCompiler-safe `llvmcall`, and followed by `unreachable`.
+Stops the program with exit code `status`. 
+
+Due to the subsequent `unreachable`, this function does not return,
+and is consequently inferred as `Union{}`,
+Any code that follows an `exit` is left out of the compiled program.
+
+Not exported; it is not the same as (and not to be confused with) `Base.exit`.
+
+## Examples
+```julia
+julia> StaticTools.exit(1) # Stop the program, with exit code `1`
+```
+"""
+@inline exit(code::Integer) = exit(code % Int32)
+@inline function exit(code::Int32)
+    @symbolcall exit(code::Int32)::Nothing
+    unreachable()
+end
+
+
+"""
+```julia
+StaticTools.abort()
+```
+Libc `abort` function, accessed by direct StaticCompiler-safe `llvmcall`,
+and followed by `unreachable`.
+
+Stop the program at once, without flushing what it printed (c.f. `fflush`),
+without calling the functions registered with `atexit`, 
+and with a failure that the system reports (`SIGABRT`: a core dump, on some systems). 
+Like `exit`, it does not return, and is inferred so (`Union{}`).
+
+Unlike `exit` and `atexit`, which are not exported as they have the names of `Base`'s, `abort` is.
+
+See also: `exit`, `atexit`.
+"""
+@inline function abort()
+    @symbolcall abort()::Nothing
+    unreachable()
+end
+
+"""
+```julia
+StaticTools.atexit(f::Ptr{Cvoid})
+```
+Libc `atexit` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Register a function of no arguments at the address `f` to be called when the program ends with `exit`,
+in the opposite order of the registrations.
+
+The address is that of a function that the compiler must be told to make 
+(for an executable, `also_expose` of `compile_executable`), 
+as `Ptr{Cvoid}(@externptr cleanup::UInt8)`.
+
+Not exported; it is not the same as (and not to be confused with) `Base.atexit`.
+
+## Examples
+```julia
+cleanup() = puts(c"goodbye")
+
+function main(argc, argv)
+    StaticTools.atexit(Ptr{Cvoid}(@externptr cleanup::UInt8))
+    return 0
+end
+
+compile_executable(main, (Int64, Ptr{Ptr{UInt8}}), "./"; also_expose = [(cleanup, ())])
+```
+
+See also: `exit`, `abort`.
+"""
+@inline atexit(f::Ptr{Cvoid}) = @symbolcall atexit(f::Ptr{Cvoid})::Int32
 
 ## --- String operations
 
@@ -643,14 +797,13 @@ julia> strnlen(c"hello", 100)
 """
 ```julia
 strcmp(a, b)
-strncmp(a, b, n)
 ```
-Libc `strcmp` and `strncmp` functions, accessed by direct StaticCompiler-safe `llvmcall`.
+Libc `strcmp` function, accessed by direct StaticCompiler-safe `llvmcall`.
 
-Compare the zero-ended strings `a` and `b` (the first `n` bytes of them, for `strncmp`), returning a negative number
-if `a` comes before `b`, `0` if they are equal, and a positive number if it comes after.
+Compare the zero-ended strings `a` and `b`, returning a negative number if `a` comes before `b`, `0` if they are
+equal, and a positive number if it comes after.
 
-See also: `memcmp`
+See also: `strncmp`, `memcmp`
 
 ## Examples
 ```julia
@@ -659,28 +812,41 @@ julia> strcmp(c"foo", c"foo")
 
 julia> strcmp(c"foo", c"fop") < 0
 true
-
-julia> strncmp(c"foobar", c"foobaz", 5)
-0
 ```
 """
 @inline strcmp(a, b) = GC.@preserve a b strcmp(pointer(a), pointer(b))
 @inline strcmp(a::Ptr{UInt8}, b::Ptr{UInt8}) = @symbolcall strcmp(a::Ptr{UInt8}, b::Ptr{UInt8})::Int32
+"""
+```julia
+strncmp(a, b, n)
+```
+Libc `strncmp` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Compare the first `n` bytes of the zero-ended strings `a` and `b` as `strcmp` compares them: a negative number if `a`
+comes before `b`, `0` if they are equal, and a positive number if it comes after.
+
+See also: `strcmp`, `memcmp`
+
+## Examples
+```julia
+julia> strncmp(c"foobar", c"foobaz", 5)
+0
+```
+"""
 @inline strncmp(a, b, n::Integer) = GC.@preserve a b strncmp(pointer(a), pointer(b), n % Int)
 @inline strncmp(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int) = @symbolcall strncmp(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int)::Int32
 
 """
 ```julia
 strchr(s, c)
-strstr(s, needle)
-memchr(s, c, n)
 ```
-Libc `strchr`, `strstr` and `memchr` functions, accessed by direct StaticCompiler-safe `llvmcall`.
+Libc `strchr` function, accessed by direct StaticCompiler-safe `llvmcall`.
 
-The pointer to the first place in the zero-ended string `s` where the byte `c` is (`strchr`), or the string `needle` (`strstr`),
-or in the first `n` bytes of `s` where the byte `c` is (`memchr`), and `C_NULL` if it is not there. `s` has to stay as it is as
-long as the pointer is used. The index of the place is the difference of the pointers: `Int(strchr(s, UInt8('l')) - pointer(s))`
-(counted from 0).
+The pointer to the first place in the zero-ended string `s` where the byte `c` (or the `Char` of one byte) is, and `C_NULL`
+if it is not there. `s` has to stay as it is as long as the pointer is used. The index of the place is the difference of
+the pointers, counted from 0: `Int(strchr(s, UInt8('l')) - pointer(s))`.
+
+See also: `strstr`, `memchr`.
 
 ## Examples
 ```julia
@@ -688,6 +854,25 @@ julia> s = c"hello world";
 
 julia> strchr(s, UInt8('o')) - pointer(s)
 4
+```
+"""
+@inline strchr(s, c::Integer) = GC.@preserve s strchr(pointer(s), c % Int32)
+@inline strchr(s::Ptr{UInt8}, c::Int32) = @symbolcall strchr(s::Ptr{UInt8}, c::Int32)::Ptr{UInt8}
+@inline strchr(s, c::AbstractChar) = strchr(s, UInt8(c)) # (a character of one byte)
+"""
+```julia
+strstr(s, needle)
+```
+Libc `strstr` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The pointer to the first place in the zero-ended string `s` where the zero-ended string `needle` is, and `C_NULL` if it is
+not there. `s` has to stay as it is as long as the pointer is used.
+
+See also: `strchr`, `memchr`.
+
+## Examples
+```julia
+julia> s = c"hello world";
 
 julia> strstr(s, c"wor") - pointer(s)
 6
@@ -696,11 +881,30 @@ julia> strstr(s, c"xyz") == C_NULL
 true
 ```
 """
-@inline strchr(s, c::Integer) = GC.@preserve s strchr(pointer(s), c % Int32)
-@inline strchr(s::Ptr{UInt8}, c::Int32) = @symbolcall strchr(s::Ptr{UInt8}, c::Int32)::Ptr{UInt8}
-@inline strchr(s, c::AbstractChar) = strchr(s, UInt8(c)) # (a character of one byte)
 @inline strstr(s, needle) = GC.@preserve s needle strstr(pointer(s), pointer(needle))
 @inline strstr(s::Ptr{UInt8}, needle::Ptr{UInt8}) = @symbolcall strstr(s::Ptr{UInt8}, needle::Ptr{UInt8})::Ptr{UInt8}
+"""
+```julia
+memchr(s, c, n)
+```
+Libc `memchr` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The pointer to the first place in the first `n` bytes of `s` where the byte `c` (or the `Char` of one byte) is, and `C_NULL`
+if it is not there: for memory that is not zero-ended. `s` has to stay as it is as long as the pointer is used.
+
+See also: `strchr`, `memcmp`.
+
+## Examples
+```julia
+julia> s = c"hello world";
+
+julia> memchr(s, UInt8('w'), 11) - pointer(s)
+6
+
+julia> memchr(s, UInt8('w'), 6) == C_NULL
+true
+```
+"""
 @inline memchr(s, c::Integer, n::Integer) = GC.@preserve s memchr(pointer(s), c % Int32, n % Int)
 @inline memchr(s::Ptr{UInt8}, c::Int32, n::Int) = @symbolcall memchr(s::Ptr{UInt8}, c::Int32, n::Int)::Ptr{UInt8}
 @inline memchr(s, c::AbstractChar, n::Integer) = memchr(s, UInt8(c), n)
@@ -1121,6 +1325,36 @@ julia> StaticTools.dlclose(lib)
     end
 end
 
+## --- dlerror and dladdr
+
+"""
+```julia
+StaticTools.dlerror() -> Ptr{UInt8}
+```
+Libc `dlerror` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The message (a zero-ended string, or `C_NULL` if there is none) of the last failure of `dlopen` or `dlsym`, which says
+what the system's loader did not find. Systems that have no `dlerror` (Windows) say `C_NULL`.
+
+See also: `StaticTools.dlopen`, `StaticTools.dlsym`.
+"""
+@inline dlerror() = target_iswindows() ? Ptr{UInt8}(0) : @symbolcall(dlerror()::Ptr{UInt8})
+"""
+```julia
+StaticTools.dladdr(addr::Ptr, info::Ptr) -> Int32
+```
+Libc `dladdr` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Fill the `info` (four pointers: the path of the file that has `addr`, where it is loaded, and the name and the address
+of the symbol that is at `addr`) and return nonzero if it found something. Systems that have no `dladdr` (Windows) say `0`.
+
+See also: `StaticTools.dlsym`, `StaticTools.dlerror`.
+"""
+@inline dladdr(addr::Ptr, info::Ptr) = dladdr(Ptr{Cvoid}(addr), Ptr{Cvoid}(info))
+@inline function dladdr(addr::Ptr{Cvoid}, info::Ptr{Cvoid})
+    target_iswindows() ? Int32(0) : @symbolcall(dladdr(addr::Ptr{Cvoid}, info::Ptr{Cvoid})::Int32)
+end
+
 ## --- Entropy and time
 
 """
@@ -1170,13 +1404,24 @@ end
 """
 ```julia
 gmtime_r(timep::Ptr{Int64}, result::Ptr{UInt8})
-localtime_r(timep::Ptr{Int64}, result::Ptr{UInt8})
 ```
-Libc `gmtime_r` and `localtime_r`: break the time `timep` points to (seconds since the epoch, a `time_t`) into the fields of a
-`struct tm` at `result` (with room for it: 56 bytes on 64-bit systems, 36 on Windows), in UTC and in the local time zone.
-Return `result`, or `C_NULL` on failure. On Windows, which has neither, they are `_gmtime64_s` and `_localtime64_s`.
+Libc `gmtime_r`: break the time `timep` points to (seconds since the epoch, a `time_t`) into the fields of a `struct tm`
+at `result` (with room for it: 56 bytes on 64-bit systems, 36 on Windows), in UTC. Returns `result`, or `C_NULL` on
+failure. On Windows, which has no `gmtime_r`, it is `_gmtime64_s`.
+
+See also: `localtime_r`.
 """
 @inline gmtime_r(timep::Ptr{Int64}, result::Ptr{UInt8}) = tm_r(timep, result, false)
+"""
+```julia
+localtime_r(timep::Ptr{Int64}, result::Ptr{UInt8})
+```
+Libc `localtime_r`: break the time `timep` points to (seconds since the epoch, a `time_t`) into the fields of a `struct tm`
+at `result` (with room for it: 56 bytes on 64-bit systems, 36 on Windows), in the local time zone. Returns `result`, or
+`C_NULL` on failure. On Windows, which has no `localtime_r`, it is `_localtime64_s`.
+
+See also: `gmtime_r`.
+"""
 @inline localtime_r(timep::Ptr{Int64}, result::Ptr{UInt8}) = tm_r(timep, result, true)
 @inline function tm_r(timep::Ptr{Int64}, result::Ptr{UInt8}, local_time::Bool)
     @assert Int===Int64
@@ -1225,96 +1470,5 @@ Return `result`, or `C_NULL` on failure. On Windows, which has neither, they are
         """, "main"), Ptr{UInt8}, Tuple{Ptr{Int64}, Ptr{UInt8}}, timep, result)
     end
 end
-
-## --- Stopping the program
-
-"""
-```julia
-StaticTools.unreachable() -> Union{}
-```
-LLVM's `unreachable`. The compiler is told that nothing can ever follow it, 
-so a function that ends in it is inferred to be `Union{}` (as `Base.error` is).
-    
-See also: `StaticTools.exit`.
-"""
-@inline unreachable() = Base.llvmcall("unreachable", Union{}, Tuple{})
-
-"""
-```julia
-StaticTools.exit(status::Integer) -> Union{}
-```
-Libc `exit`, accessed by direct StaticCompiler-safe `llvmcall`, and followed by `unreachable`.
-Stops the program with exit code `status`. 
-
-Due to the subsequent `unreachable`, this function does not return,
-and is consequently inferred as `Union{}`,
-Any code that follows an `exit` is left out of the compiled program.
-
-Not exported; it is not the same as (and not to be confused with) `Base.exit`.
-
-## Examples
-```julia
-julia> StaticTools.exit(1) # Stop the program, with exit code `1`
-```
-"""
-@inline exit(code::Integer) = exit(code % Int32)
-@inline function exit(code::Int32)
-    @symbolcall exit(code::Int32)::Nothing
-    unreachable()
-end
-
-## --- Exiting the program
-
-"""
-```julia
-StaticTools.abort()
-```
-Libc `abort` function, accessed by direct StaticCompiler-safe `llvmcall`,
-and followed by `unreachable`.
-
-Stop the program at once, without flushing what it printed (c.f. `fflush`),
-without calling the functions registered with `atexit`, 
-and with a failure that the system reports (`SIGABRT`: a core dump, on some systems). 
-Like `exit`, it does not return, and is inferred so (`Union{}`).
-
-Not exported; it is not the same as (and not to be confused with) `Base.abort`.
-
-See also: `exit`, `atexit`.
-"""
-@inline function abort()
-    @symbolcall abort()::Nothing
-    unreachable()
-end
-
-"""
-```julia
-StaticTools.atexit(f::Ptr{Cvoid})
-```
-Libc `atexit` function, accessed by direct StaticCompiler-safe `llvmcall`.
-
-Register a function of no arguments at the address `f` to be called when the program ends with `exit`,
-in the opposite order of the registrations.
-
-The address is that of a function that the compiler must be told to make 
-(for an executable, `also_expose` of `compile_executable`), 
-as `Ptr{Cvoid}(@externptr cleanup::UInt8)`.
-
-Not exported; it is not the same as (and not to be confused with) `Base.atexit`.
-
-## Examples
-```julia
-cleanup() = puts(c"goodbye")
-
-function main(argc, argv)
-    StaticTools.atexit(Ptr{Cvoid}(@externptr cleanup::UInt8))
-    return 0
-end
-
-compile_executable(main, (Int64, Ptr{Ptr{UInt8}}), "./"; also_expose = [(cleanup, ())])
-```
-
-See also: `exit`, `abort`.
-"""
-@inline atexit(f::Ptr{Cvoid}) = @symbolcall atexit(f::Ptr{Cvoid})::Int32
 
 ## ---

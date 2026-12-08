@@ -25,9 +25,13 @@ function libc_extras(argc::Int, argv::Ptr{Ptr{UInt8}})
     printf(c"%d %d %d %d %d\n", Int(a[1]), Int(a[2]), Int(a[3]), Int(a[4]), Int(a[5]))
     free(a)
     # strings
-    printf(c"%d %d\n", Int(strstr(c"hello world", c"wor") - pointer(c"hello world")), Int(strnlen(c"hello", 3)))
+    s = c"hello world" # (one string: two literals of the same text are one object on some systems, and two on others)
+    printf(c"%d %d\n", Int(strstr(s, c"wor") - pointer(s)), Int(strnlen(c"hello", 3)))
     # the environment
     printf(c"%d\n", Int(getenv(c"STATICTOOLS_THIS_IS_NOT_SET") == C_NULL))
+    # what the loader says of a library that it does not find (nothing, where the system has no `dlerror`)
+    StaticTools.dlopen(c"/nonexistent/StaticToolsNoSuchLibrary.so")
+    printf(c"%d\n", Int(StaticTools.dlerror() != Ptr{UInt8}(0)))
     # what is printed is out before the program stops, with `abort`, if it is flushed
     StaticTools.atexit(Ptr{Cvoid}(@externptr say_goodbye::UInt8))
     fflush()

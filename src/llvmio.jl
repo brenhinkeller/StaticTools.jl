@@ -99,6 +99,22 @@
         end
     end
 
+    """
+    ```julia
+    fclose(fd::Integer)
+    ```
+    Libc `close` function (`_close` on Windows), accessed by direct StaticCompiler-safe `llvmcall`: the method of `fclose` for the
+    descriptor of a file, where the other is for the pointer of a `FILE`.
+
+    Closes the file with the descriptor `fd`. Returns `0` on success.
+
+    See also: `fwrite`, `fread!`, `StaticTools.dup`.
+    """
+    @inline fclose(fd::Integer) = fclose(fd % Int32)
+    @inline function fclose(fd::Int32)
+        target_iswindows() ? @symbolcall(_close(fd::Int32)::Int32) : @symbolcall(close(fd::Int32)::Int32)
+    end
+
     # Flush the output of a file
     """
     ```julia
@@ -240,6 +256,121 @@
     const SEEK_SET = Int32(0)
     const SEEK_CUR = Int32(1)
     const SEEK_END = Int32(2)
+
+## --- File descriptors
+
+# What the C library has under the numbers of the files that a program has open (0, 1 and 2 are its standard input, output and
+# error): the Unix functions, and where the system has none, those of the C runtime of Windows, which are `_write`, `_read` and so on
+# (and take and give the numbers that those do: `Int32` for a descriptor, `UInt32` for a size). The functions that read, write
+# and close one are methods of `fread!`, `fwrite` and `fclose`, which take a descriptor (an integer) where those of a file take
+# the pointer of a `FILE`.
+
+    """
+    ```julia
+    StaticTools.dup(fd::Integer) -> Int32
+    ```
+    Libc `dup` function (`_dup` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    A new descriptor for the same file as `fd`, or `-1` if it failed.
+
+    See also: `StaticTools.dup2`, `fclose`.
+    """
+    @inline dup(fd::Integer) = dup(fd % Int32)
+    @inline function dup(fd::Int32)
+        target_iswindows() ? @symbolcall(_dup(fd::Int32)::Int32) : @symbolcall(dup(fd::Int32)::Int32)
+    end
+
+    """
+    ```julia
+    StaticTools.dup2(fd::Integer, fd2::Integer)
+    ```
+    Libc `dup2` function (`_dup2` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    Make `fd2` a descriptor of the file of `fd` (closing the file that it was of): what a program does to send its output
+    elsewhere, `dup2(file, 1)`, and `dup2(saved, 1)` to put it back. Returns `fd2` on Unix, and `0` on Windows, or `-1` if it
+    failed.
+
+    See also: `StaticTools.dup`, `fclose`.
+    """
+    @inline dup2(fd::Integer, fd2::Integer) = dup2(fd % Int32, fd2 % Int32)
+    @inline function dup2(fd::Int32, fd2::Int32)
+        target_iswindows() ? @symbolcall(_dup2(fd::Int32, fd2::Int32)::Int32) : @symbolcall(dup2(fd::Int32, fd2::Int32)::Int32)
+    end
+
+    """
+    ```julia
+    StaticTools.pipe() -> (read_fd, write_fd)
+    ```
+    Libc `pipe` function (`_pipe` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    Make a pipe, and give the descriptor that is read from and the one that is written to (`(-1, -1)` if it failed): what is
+    written to the second is read from the first.
+
+    See also: `fwrite`, `fread!`, `fclose`.
+
+    ## Examples
+    ```julia
+    julia> r, w = StaticTools.pipe();
+
+    julia> fwrite(w, c"hi", 2)
+    2
+
+    julia> buf = mzeros(UInt8, 2); fread!(buf, r, 2)
+    2
+    ```
+    """
+    @inline function pipe()
+        fds = Base.RefValue((Int32(-1), Int32(-1)))
+        p = Ptr{Int32}(Base.unsafe_convert(Ptr{Cvoid}, fds))
+        # (the pipe of Windows is told how much it can hold, and that it is not text: 0x8000 is `_O_BINARY`)
+        status = target_iswindows() ? @symbolcall(_pipe(p::Ptr{Int32}, UInt32(65536)::UInt32, Int32(0x8000)::Int32)::Int32) : @symbolcall(pipe(p::Ptr{Int32})::Int32)
+        status == 0 ? fds[] : (Int32(-1), Int32(-1))
+    end
+
+    """
+    ```julia
+    StaticTools.isatty(fd::Integer) -> Bool
+    ```
+    Libc `isatty` function (`_isatty` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    Whether the file with the descriptor `fd` is a terminal: what a program asks to see whether it can write colors.
+
+    See also: `StaticTools.fileno`.
+    """
+    @inline isatty(fd::Integer) = isatty(fd % Int32)
+    @inline function isatty(fd::Int32)
+        (target_iswindows() ? @symbolcall(_isatty(fd::Int32)::Int32) : @symbolcall(isatty(fd::Int32)::Int32)) != 0
+    end
+
+    """
+    ```julia
+    StaticTools.fileno(fp::Ptr{FILE}) -> Int32
+    ```
+    Libc `fileno` function (`_fileno` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    The descriptor of an open file: `fileno(stdoutp())` is `1`.
+
+    See also: `StaticTools.isatty`, `fopen`.
+    """
+    @inline function fileno(fp::Ptr{FILE})
+        target_iswindows() ? @symbolcall(_fileno(fp::Ptr{FILE})::Int32) : @symbolcall(fileno(fp::Ptr{FILE})::Int32)
+    end
+
+    """
+    ```julia
+    StaticTools.ftruncate(fd::Integer, length::Integer)
+    ```
+    Libc `ftruncate` function (`_chsize_s` on Windows), accessed by direct StaticCompiler-safe `llvmcall`.
+
+    Make the file `length` bytes long: cuts it, or extends it with zeros. Returns `0` if it did.
+
+    See also: `StaticTools.fileno`, `fopen`.
+    """
+    @inline ftruncate(fd::Integer, length::Integer) = ftruncate(fd % Int32, length % Int64)
+    @inline function ftruncate(fd::Int32, length::Int64)
+        # (`_chsize_s` gives the error, and not `-1`, which `ftruncate` does)
+        target_iswindows() ? @symbolcall(_chsize_s(fd::Int32, length::Int64)::Int32) : @symbolcall(ftruncate(fd::Int32, length::Int64)::Int32)
+    end
 
 ## --- Read and write
 
@@ -635,6 +766,19 @@ end
     end
     const EOF = Int32(-1)
 
+    """
+    ```julia
+    ungetc(c::Integer, fp::Ptr{FILE})
+    ```
+    Libc `ungetc` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+    Push the byte `c` back onto the input of the file `fp`, so that the next read gets it (what a parser does to look at a
+    byte without taking it). Returns `c`, or `-1` (`EOF`) if it could not.
+
+    See also: `StaticTools.getc`, `fopen`.
+    """
+    @inline ungetc(c::Integer, fp::Ptr{FILE}) = @symbolcall ungetc((c % Int32)::Int32, fp::Ptr{FILE})::Int32
+
 
 ## --- The old reliable: puts/fputs
 
@@ -867,6 +1011,38 @@ end
 
     """
     ```julia
+    fread!(buffer, fd::Integer, n::Integer) -> Int
+    ```
+    Libc `read` function (`_read` on Windows), accessed by direct StaticCompiler-safe `llvmcall`: the method of `fread!` for the
+    descriptor of a file, where the others are for the pointer of a `FILE`.
+
+    Read up to `n` bytes from the file into `buffer` (a pointer, or what has one). Returns the number of bytes that were read
+    (`0` at the end of the file), or a negative number if it failed; and not the `buffer`, as the methods for a `FILE` do. It
+    is not buffered, and can read fewer than `n`.
+
+    See also: `fwrite`, `fclose`, `StaticTools.pipe`.
+
+    ## Examples
+    ```julia
+    julia> r, w = StaticTools.pipe();
+
+    julia> fwrite(w, c"hi", 2);
+
+    julia> buf = mzeros(UInt8, 2); fread!(buf, r, 2)
+    2
+    ```
+    """
+    @inline fread!(buffer, fd::Integer, n::Integer) = GC.@preserve buffer fread!(Ptr{UInt8}(pointer(buffer)), fd % Int32, n % Int)
+    @inline function fread!(buffer::Ptr{UInt8}, fd::Int32, n::Int)
+        if target_iswindows()
+            Int(@symbolcall _read(fd::Int32, buffer::Ptr{UInt8}, UInt32(n)::UInt32)::Int32)
+        else
+            @symbolcall read(fd::Int32, buffer::Ptr{UInt8}, n::Int)::Int
+        end
+    end
+
+    """
+    ```julia
     fwrite(filepath::AbstractString, data...)
     fwrite(fp::Ptr{FILE}, data::AbstractString)
     fwrite(fp::Ptr{FILE}, data::AbstractArray{T})
@@ -928,6 +1104,35 @@ end
 
         attributes #0 = { alwaysinline nounwind ssp uwtable }
         """, "main"), Int64, Tuple{Ptr{UInt8}, Int64, Int64, Ptr{FILE}}, dp, size, n, fp)
+    end
+
+    """
+    ```julia
+    fwrite(fd::Integer, buf, n::Integer) -> Int
+    ```
+    Libc `write` function (`_write` on Windows), accessed by direct StaticCompiler-safe `llvmcall`: the method of `fwrite` for the
+    descriptor of a file (`1` is the standard output, `2` the standard error), where the others are for the pointer of a `FILE`.
+
+    Write the first `n` bytes at `buf` (a pointer, or what has one) to the file. Returns the number of bytes that were written, or
+    a negative number if it failed. It is not buffered, as `fwrite` of a `FILE` is, and can write fewer than `n`. On Unix, a `buf`
+    that is not memory of the program is an error that the system gives, and not a crash: what a probe of a pointer is made of.
+
+    See also: `fread!`, `fclose`, `StaticTools.pipe`.
+
+    ## Examples
+    ```julia
+    julia> fwrite(1, c"hello\n", 6)
+    hello
+    6
+    ```
+    """
+    @inline fwrite(fd::Integer, buf, n::Integer) = GC.@preserve buf fwrite(fd % Int32, Ptr{UInt8}(pointer(buf)), n % Int)
+    @inline function fwrite(fd::Int32, buf::Ptr{UInt8}, n::Int)
+        if target_iswindows()
+            Int(@symbolcall _write(fd::Int32, buf::Ptr{UInt8}, UInt32(n)::UInt32)::Int32)
+        else
+            @symbolcall write(fd::Int32, buf::Ptr{UInt8}, n::Int)::Int
+        end
     end
 
 ## --- Base.read / Base.write

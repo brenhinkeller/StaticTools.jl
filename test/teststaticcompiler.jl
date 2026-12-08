@@ -496,7 +496,7 @@ end
 ## --- A program that stops with `exit`, which is `Union{}`
 
 let
-    cleanup("exit_status")
+    cleanup("exit_status", "exit_status.exe")
     status = -1
     try
         status = run(`$jlpath --startup=no --compile=min $testpath/scripts/exit_status.jl`)
@@ -508,7 +508,8 @@ let
     @test isa(status, Base.Process) && status.exitcode == 0
 
     # Run: the branch that does not stop prints its number, the other stops with the status that it was given
-    @test isfile("exit_status") && readchomp(`./exit_status`) == "2"
+    # (a program for Windows is `exit_status.exe`, and the lines that it prints end in `\r\n`)
+    @test (isfile("exit_status") || isfile("exit_status.exe")) && readchomp(`./exit_status`) == "2"
     p = run(ignorestatus(pipeline(`./exit_status x`; stdout = devnull)))
     @test p.exitcode == 3
 end
@@ -516,7 +517,7 @@ end
 ## --- More of the C library: realloc, memmove, strings, the environment, atexit and abort
 
 let
-    cleanup("libc_extras")
+    cleanup("libc_extras", "libc_extras.exe")
     status = -1
     try
         status = run(`$jlpath --startup=no --compile=min $testpath/scripts/libc_extras.jl`)
@@ -528,8 +529,8 @@ let
     @test isa(status, Base.Process) && status.exitcode == 0
 
     # Run: the numbers, and what `atexit` has it say at the end
-    out = isfile("libc_extras") ? readchomp(`./libc_extras`) : ""
-    @test out == "65\n1 1 2 3 4\n6 3\n1\ngoodbye"
+    out = (isfile("libc_extras") || isfile("libc_extras.exe")) ? replace(readchomp(`./libc_extras`), "\r\n" => "\n") : ""
+    @test out == "65\n1 1 2 3 4\n6 3\n1\n$(Sys.iswindows() ? 0 : 1)\ngoodbye"
     # With an argument it aborts, which is a failure that the system reports (and `atexit` is not called)
     p = run(ignorestatus(pipeline(`./libc_extras x`; stdout = devnull, stderr = devnull)))
     @test p.exitcode != 0 || p.termsignal != 0

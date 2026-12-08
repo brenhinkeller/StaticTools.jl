@@ -140,10 +140,14 @@ end
     @test getenv(c"PATH") != C_NULL
     @test strlen(getenv(c"PATH")) > 0
     @test getenv(c"STATICTOOLS_THIS_IS_NOT_SET") == C_NULL
-    withenv("STATICTOOLS_TEST_VARIABLE" => "value") do
-        # (the environment that the C library has is that of the process: `withenv` changes it, with `setenv`)
-        @test unsafe_string(getenv(c"STATICTOOLS_TEST_VARIABLE")) == "value"
+    if !Sys.iswindows()
+        withenv("STATICTOOLS_TEST_VARIABLE" => "value") do
+            # (the environment that the C library has is that of the process: `withenv` changes it, with `setenv`)
+            @test unsafe_string(getenv(c"STATICTOOLS_TEST_VARIABLE")) == "value"
+        end
     end
+    # (not on Windows: the C library has a copy of the environment of its own, which `withenv` does not change, and the one that `getenv` looks
+    # in is not the one of an `_putenv_s` that is called from here, as there can be several C libraries in the process)
     @test fflush(stdoutp()) == 0
     @test fflush(stderrp()) == 0
     @test fflush() == 0
@@ -153,4 +157,71 @@ end
 @testset "abort and atexit" begin
     @test Base.return_types(StaticTools.abort, Tuple{}) == [Union{}]
     @test Base.return_types(StaticTools.atexit, Tuple{Ptr{Cvoid}}) == [Int32]
+end
+
+# File descriptors
+@testset "fwrite, fread!, pipe, fclose, dup of a descriptor" begin
+    r, w = StaticTools.pipe()
+    @test r >= 0 && w >= 0 && r != w
+    @test StaticTools.fwrite(w, c"hello", 5) == 5
+    buf = zeros(UInt8, 8)
+    @test fread!(buf, r, 8) == 5
+    @test String(buf[1:5]) == "hello"
+    @test StaticTools.isatty(r) == false
+    Sys.iswindows() || @test StaticTools.isatty(-1) == false # (the C library of Windows stops the program at a descriptor that is not one)
+    # a copy of the writing end writes to the same pipe, and `dup2` puts one where another was
+    w2 = StaticTools.dup(w)
+    @test w2 >= 0 && w2 != w
+    @test StaticTools.fwrite(w2, c"abc", 3) == 3
+    @test StaticTools.fclose(w2) == 0
+    @test fread!(buf, r, 8) == 3
+    w3 = StaticTools.dup(w)
+    @test StaticTools.dup2(w, w3) == (Sys.iswindows() ? 0 : w3)
+    @test StaticTools.fclose(w3) == 0
+    # (the end of the file: nothing is written to the pipe any more, once all of the writing ends are closed)
+    @test StaticTools.fclose(w) == 0
+    @test fread!(buf, r, 8) == 0
+    @test StaticTools.fclose(r) == 0
+    # (a descriptor that is closed already, or is not one: the C library of Windows stops the program, and does not give the error)
+    if !Sys.iswindows()
+        @test StaticTools.fclose(r) != 0
+        @test StaticTools.fwrite(-1, c"x", 1) < 0
+    end
+end
+
+@testset "fileno, ftruncate, ungetc" begin
+    @test StaticTools.fileno(stdoutp()) == 1 && StaticTools.fileno(stderrp()) == 2
+    path = tempname()
+    fp = fopen(path, c"w+")
+    @test fp != C_NULL
+    @test StaticTools.ftruncate(StaticTools.fileno(fp), 10) == 0
+    @test fclose(fp) == 0
+    @test filesize(path) == 10
+    write(path, "abc")
+    fp = fopen(path, c"r")
+    c = StaticTools.getc(fp)
+    @test c == Int32('a')
+    @test ungetc(c, fp) == c
+    @test StaticTools.getc(fp) == c # (the byte is read again)
+    @test StaticTools.getc(fp) == Int32('b')
+    @test fclose(fp) == 0
+    rm(path)
+end
+
+@testset "getpid, getrlimit, dlerror, dladdr" begin
+    @test StaticTools.getpid() == Libc.getpid()
+    cur, max = StaticTools.getrlimit(StaticTools.RLIMIT_STACK)
+    Sys.iswindows() ? (@test (cur, max) == (0, 0)) : (@test cur > 0 && max >= cur)
+    if !Sys.iswindows()
+        @test StaticTools.dlopen(c"/nonexistent/StaticToolsNoSuchLibrary.so") == C_NULL
+        # (what the loader said is not kept for a call from here: Julia's own use of the loader takes it; the program in `scripts/libc_extras.jl` shows it)
+        @test StaticTools.dlerror() isa Ptr{UInt8}
+        # where a function that the process has is: the file that it is in, which has a name
+        symbol = StaticTools.dlsym(StaticTools.RTLD_DEFAULT, c"strlen")
+        info = mzeros(UInt, 4)
+        @test symbol != C_NULL
+        @test StaticTools.dladdr(symbol, pointer(info)) != 0
+        @test info[1] != 0 && strlen(Ptr{UInt8}(info[1])) > 0
+        free(info)
+    end
 end
