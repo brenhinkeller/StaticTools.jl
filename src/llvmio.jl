@@ -99,6 +99,33 @@
         end
     end
 
+    # Flush the output of a file
+    """
+    ```julia
+    fflush(fp::Ptr{FILE})
+    fflush()
+    ```
+    Libc `fflush` function, accessed by direct `llvmcall`.
+
+    Writes what is buffered for the file `fp` (or for every output file, with no argument) to it: what a program
+    has printed is not out until it is, or the program ends the usual way (not by `abort`, or by a crash).
+
+    Returns 0 on success.
+
+    See also: `fclose`, `stdoutp`, `stderrp`
+
+    ## Examples
+    ```julia
+    julia> fflush(stdoutp())
+    0
+
+    julia> fflush()
+    0
+    ```
+    """
+    @inline fflush(fp::Ptr{FILE}) = @symbolcall fflush(fp::Ptr{FILE})::Int32
+    @inline fflush() = fflush(Ptr{FILE}(0))
+
     """
     ```julia
     ftell(fp::Ptr{FILE})
@@ -1091,4 +1118,4 @@ of the program is not known (see `executable_path!` and `parent_directory!`). Do
     return n == 0 ? 0 : parent_directory!(buffer, n)
 end
 
-## ---
+## --- End of File

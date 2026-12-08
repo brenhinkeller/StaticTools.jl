@@ -513,6 +513,28 @@ let
     @test p.exitcode == 3
 end
 
+## --- More of the C library: realloc, memmove, strings, the environment, atexit and abort
+
+let
+    cleanup("libc_extras")
+    status = -1
+    try
+        status = run(`$jlpath --startup=no --compile=min $testpath/scripts/libc_extras.jl`)
+    catch e
+        @warn "Could not compile $testpath/scripts/libc_extras.jl"
+        println(e)
+    end
+    @test isa(status, Base.Process)
+    @test isa(status, Base.Process) && status.exitcode == 0
+
+    # Run: the numbers, and what `atexit` has it say at the end
+    out = isfile("libc_extras") ? readchomp(`./libc_extras`) : ""
+    @test out == "65\n1 1 2 3 4\n6 3\n1\ngoodbye"
+    # With an argument it aborts, which is a failure that the system reports (and `atexit` is not called)
+    p = run(ignorestatus(pipeline(`./libc_extras x`; stdout = devnull, stderr = devnull)))
+    @test p.exitcode != 0 || p.termsignal != 0
+end
+
 ## --- Clean up
 
 cd(testpath)

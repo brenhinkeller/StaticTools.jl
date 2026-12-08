@@ -91,3 +91,66 @@ end
     stops(x::Int) = x > 0 ? x : StaticTools.exit(1)
     @test Base.return_types(stops, Tuple{Int}) == [Int]
 end
+
+# Growing and moving memory
+@testset "realloc and memmove!" begin
+    p = malloc(10)
+    unsafe_store!(p, 0x2a)
+    q = realloc(p, 100000)
+    @test q != C_NULL
+    @test unsafe_load(q) == 0x2a # (what was there stays)
+    @test realloc(C_NULL, 16) != C_NULL # (`malloc` of a null pointer)
+    @test free(q) == 0
+    # a pointer to another type, a size that is not an `Int`
+    r = realloc(Ptr{Float64}(malloc(8)), 0x20)
+    @test r isa Ptr{UInt8} && r != C_NULL
+    free(r)
+
+    # shifting the elements of an array along itself, where `memcpy!` would not do
+    a = [1, 2, 3, 4, 5]
+    @test GC.@preserve(a, memmove!(pointer(a, 2), pointer(a, 1), 4)) == 0
+    @test a == [1, 1, 2, 3, 4]
+    b = [1, 2, 3, 4, 5]
+    GC.@preserve b memmove!(pointer(b, 1), pointer(b, 2), 4)
+    @test b == [2, 3, 4, 5, 5]
+    @test memmove!(zeros(3), [1.0, 2.0, 3.0]) == 0
+end
+
+# Looking in strings and memory
+@testset "strcmp, strchr, strstr, memchr, strnlen" begin
+    @test strcmp(c"foo", c"foo") == 0
+    @test strcmp(c"foo", c"fop") < 0 && strcmp(c"fop", c"foo") > 0
+    @test strcmp(c"foo", "foo") == 0
+    @test strncmp(c"foobar", c"foobaz", 5) == 0
+    @test strncmp(c"foobar", c"foobaz", 6) < 0
+    s = c"hello world"
+    @test strchr(s, UInt8('o')) - pointer(s) == 4
+    @test strchr(s, 'z') == C_NULL
+    @test strstr(s, c"wor") - pointer(s) == 6
+    @test strstr(s, c"xyz") == C_NULL
+    @test memchr(s, UInt8('w'), 11) - pointer(s) == 6
+    @test memchr(s, UInt8('w'), 6) == C_NULL # (not in the first 6 bytes)
+    @test strnlen(c"hello", 3) == 3
+    @test strnlen(c"hello", 100) == 5
+    @test strnlen(c"", 10) == 0
+end
+
+# The environment, and flushing what was printed
+@testset "getenv and fflush" begin
+    @test getenv(c"PATH") != C_NULL
+    @test strlen(getenv(c"PATH")) > 0
+    @test getenv(c"STATICTOOLS_THIS_IS_NOT_SET") == C_NULL
+    withenv("STATICTOOLS_TEST_VARIABLE" => "value") do
+        # (the environment that the C library has is that of the process: `withenv` changes it, with `setenv`)
+        @test unsafe_string(getenv(c"STATICTOOLS_TEST_VARIABLE")) == "value"
+    end
+    @test fflush(stdoutp()) == 0
+    @test fflush(stderrp()) == 0
+    @test fflush() == 0
+end
+
+# Stopping the program without a return
+@testset "abort and atexit" begin
+    @test Base.return_types(StaticTools.abort, Tuple{}) == [Union{}]
+    @test Base.return_types(StaticTools.atexit, Tuple{Ptr{Cvoid}}) == [Int32]
+end

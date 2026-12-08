@@ -1,3 +1,5 @@
+## --- Allocating and freeing memory
+
 """
 ```julia
 malloc(size::Integer)
@@ -61,6 +63,33 @@ julia> free(p)
 
 """
 ```julia
+realloc(ptr::Ptr, size::Integer)
+```
+Libc `realloc` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Change the size of the allocation at `ptr` (from `malloc`, `calloc` or `realloc`) to `size` bytes, and return a pointer to
+it: the first bytes are what they were (up to the smaller of the sizes), and the allocation may have moved, so the
+pointer that it returns is the one to use from then on (and to `free`). A `ptr` of `C_NULL` is `malloc(size)`. If it fails,
+it returns `C_NULL` and what was at `ptr` is still allocated.
+
+See also: `malloc`, `calloc`, `free`.
+
+## Examples
+```julia
+julia> p = malloc(10);
+
+julia> p = realloc(p, 1000)
+Ptr{UInt8} @0x00007ff0e9e74290
+
+julia> free(p)
+0
+```
+"""
+@inline realloc(ptr::Ptr, size::Integer) = realloc(Ptr{UInt8}(ptr), size % Int)
+@inline realloc(ptr::Ptr{UInt8}, size::Int) = @symbolcall realloc(ptr::Ptr{UInt8}, size::Int)::Ptr{UInt8}
+
+"""
+```julia
 free(ptr::Ptr)
 ```
 Libc `free` function, accessed by direct StaticCompiler-safe `llvmcall`.
@@ -95,7 +124,7 @@ julia> free(p)
     """, "main"), Int32, Tuple{Ptr{UInt8}}, ptr)
 end
 
-
+## --- Setting and moving memory
 """
 ```julia
 memset!(a, char::Integer, nbytes::Integer=sizeof(a))
@@ -213,6 +242,45 @@ julia> a
     """, "main"), Int32, Tuple{Ptr{UInt8}, Ptr{UInt8}, Int64}, dst, src, nbytes)
 end
 
+
+"""
+```julia
+memmove!(dst, src, n::Int64)
+```
+Libc `memmove` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Copy `n` elements from `src` to `dst` as `memcpy!` does, but the places that they are in can overlap (the bytes that are
+copied are those that were there before: shifting the elements of an array along itself).
+
+Returns 0.
+
+See also: `memcpy!`, `memset!`.
+
+## Examples
+```julia
+julia> a = [1, 2, 3, 4, 5];
+
+julia> memmove!(pointer(a, 2), pointer(a, 1), 4)
+0
+
+julia> a
+5-element Vector{Int64}:
+ 1
+ 1
+ 2
+ 3
+ 4
+```
+"""
+@inline memmove!(a, b) = memmove!(a, b, length(b))
+@inline memmove!(a, b, n::Int64) = GC.@preserve a b memmove!(pointer(a), pointer(b), n)
+@inline memmove!(dst::Ptr, src::Ptr{T}, n::Int64) where {T} = memmove!(Ptr{UInt8}(dst), Ptr{UInt8}(src), n*sizeof(T))
+@inline function memmove!(dst::Ptr{UInt8}, src::Ptr{UInt8}, nbytes::Int64)
+    @symbolcall memmove(dst::Ptr{UInt8}, src::Ptr{UInt8}, nbytes::Int64)::Ptr{UInt8}
+    return Int32(0)
+end
+
+
 """
 ```julia
 memcmp(a, b, n::Int64)
@@ -251,6 +319,7 @@ julia> memcmp(c"foo", c"bar", 3)
     """, "main"), Int32, Tuple{Ptr{UInt8}, Ptr{UInt8}, Int64}, a, b, nbytes)
 end
 
+## --- Timing
 
 """
 ```julia
@@ -441,6 +510,8 @@ end
 end
 
 
+## --- System
+
 """
 ```julia
 system(s)
@@ -481,6 +552,31 @@ sys 0m0.000s
     """, "main"), Int32, Tuple{Ptr{UInt8}}, s)
 end
 
+
+"""
+```julia
+getenv(name)
+```
+Libc `getenv` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The pointer to the value of the environment variable `name` (a zero-ended string), or `C_NULL` if it is not set. The
+value belongs to the program's environment: it is not to be freed or changed, and is not there after the variable is
+changed (`setenv` and `putenv` of C).
+
+## Examples
+```julia
+julia> unsafe_string(getenv(c"HOME"))
+"/Users/me"
+
+julia> getenv(c"NOT_A_VARIABLE") == C_NULL
+true
+```
+"""
+@inline getenv(name) = GC.@preserve name getenv(pointer(name))
+@inline getenv(name::Ptr{UInt8}) = @symbolcall getenv(name::Ptr{UInt8})::Ptr{UInt8}
+
+## --- String operations
+
 """
 ```julia
 strlen(s)
@@ -489,6 +585,8 @@ Libc `strlen` function, accessed by direct StaticCompiler-safe `llvmcall`.
 
 Returns the length in bytes of the null-terminated string `s`, not counting the
 terminating null character.
+
+See also: `strnlen`
 
 ## Examples
 ```julia
@@ -517,6 +615,97 @@ julia> strlen(c"foo")
     """, "main"), Int64, Tuple{Ptr{UInt8}}, s)
 end
 
+
+"""
+```julia
+strnlen(s, maxlen)
+```
+Libc `strnlen` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The length of the zero-ended string `s`, or `maxlen` if it is longer (it does not look beyond that: for what may not
+be zero-ended).
+
+See also: `strlen`.
+
+## Examples
+```julia
+julia> strnlen(c"hello", 3)
+3
+
+julia> strnlen(c"hello", 100)
+5
+```
+"""
+@inline strnlen(s, maxlen::Integer) = GC.@preserve s strnlen(pointer(s), maxlen % Int)
+@inline strnlen(s::Ptr{UInt8}, maxlen::Int) = Int(@symbolcall strnlen(s::Ptr{UInt8}, maxlen::Int)::UInt)
+
+
+"""
+```julia
+strcmp(a, b)
+strncmp(a, b, n)
+```
+Libc `strcmp` and `strncmp` functions, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Compare the zero-ended strings `a` and `b` (the first `n` bytes of them, for `strncmp`), returning a negative number
+if `a` comes before `b`, `0` if they are equal, and a positive number if it comes after.
+
+See also: `memcmp`
+
+## Examples
+```julia
+julia> strcmp(c"foo", c"foo")
+0
+
+julia> strcmp(c"foo", c"fop") < 0
+true
+
+julia> strncmp(c"foobar", c"foobaz", 5)
+0
+```
+"""
+@inline strcmp(a, b) = GC.@preserve a b strcmp(pointer(a), pointer(b))
+@inline strcmp(a::Ptr{UInt8}, b::Ptr{UInt8}) = @symbolcall strcmp(a::Ptr{UInt8}, b::Ptr{UInt8})::Int32
+@inline strncmp(a, b, n::Integer) = GC.@preserve a b strncmp(pointer(a), pointer(b), n % Int)
+@inline strncmp(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int) = @symbolcall strncmp(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int)::Int32
+
+"""
+```julia
+strchr(s, c)
+strstr(s, needle)
+memchr(s, c, n)
+```
+Libc `strchr`, `strstr` and `memchr` functions, accessed by direct StaticCompiler-safe `llvmcall`.
+
+The pointer to the first place in the zero-ended string `s` where the byte `c` is (`strchr`), or the string `needle` (`strstr`),
+or in the first `n` bytes of `s` where the byte `c` is (`memchr`), and `C_NULL` if it is not there. `s` has to stay as it is as
+long as the pointer is used. The index of the place is the difference of the pointers: `Int(strchr(s, UInt8('l')) - pointer(s))`
+(counted from 0).
+
+## Examples
+```julia
+julia> s = c"hello world";
+
+julia> strchr(s, UInt8('o')) - pointer(s)
+4
+
+julia> strstr(s, c"wor") - pointer(s)
+6
+
+julia> strstr(s, c"xyz") == C_NULL
+true
+```
+"""
+@inline strchr(s, c::Integer) = GC.@preserve s strchr(pointer(s), c % Int32)
+@inline strchr(s::Ptr{UInt8}, c::Int32) = @symbolcall strchr(s::Ptr{UInt8}, c::Int32)::Ptr{UInt8}
+@inline strchr(s, c::AbstractChar) = strchr(s, UInt8(c)) # (a character of one byte)
+@inline strstr(s, needle) = GC.@preserve s needle strstr(pointer(s), pointer(needle))
+@inline strstr(s::Ptr{UInt8}, needle::Ptr{UInt8}) = @symbolcall strstr(s::Ptr{UInt8}, needle::Ptr{UInt8})::Ptr{UInt8}
+@inline memchr(s, c::Integer, n::Integer) = GC.@preserve s memchr(pointer(s), c % Int32, n % Int)
+@inline memchr(s::Ptr{UInt8}, c::Int32, n::Int) = @symbolcall memchr(s::Ptr{UInt8}, c::Int32, n::Int)::Ptr{UInt8}
+@inline memchr(s, c::AbstractChar, n::Integer) = memchr(s, UInt8(c), n)
+
+## --- String parsing
 
 """
 ```julia
@@ -1061,7 +1250,7 @@ Due to the subsequent `unreachable`, this function does not return,
 and is consequently inferred as `Union{}`,
 Any code that follows an `exit` is left out of the compiled program.
 
-Not exported, as this is not the same as (and not to be confused with) `Base.exit`.
+Not exported; it is not the same as (and not to be confused with) `Base.exit`.
 
 ## Examples
 ```julia
@@ -1073,5 +1262,59 @@ julia> StaticTools.exit(1) # Stop the program, with exit code `1`
     @symbolcall exit(code::Int32)::Nothing
     unreachable()
 end
+
+## --- Exiting the program
+
+"""
+```julia
+StaticTools.abort()
+```
+Libc `abort` function, accessed by direct StaticCompiler-safe `llvmcall`,
+and followed by `unreachable`.
+
+Stop the program at once, without flushing what it printed (c.f. `fflush`),
+without calling the functions registered with `atexit`, 
+and with a failure that the system reports (`SIGABRT`: a core dump, on some systems). 
+Like `exit`, it does not return, and is inferred so (`Union{}`).
+
+Not exported; it is not the same as (and not to be confused with) `Base.abort`.
+
+See also: `exit`, `atexit`.
+"""
+@inline function abort()
+    @symbolcall abort()::Nothing
+    unreachable()
+end
+
+"""
+```julia
+StaticTools.atexit(f::Ptr{Cvoid})
+```
+Libc `atexit` function, accessed by direct StaticCompiler-safe `llvmcall`.
+
+Register a function of no arguments at the address `f` to be called when the program ends with `exit`,
+in the opposite order of the registrations.
+
+The address is that of a function that the compiler must be told to make 
+(for an executable, `also_expose` of `compile_executable`), 
+as `Ptr{Cvoid}(@externptr cleanup::UInt8)`.
+
+Not exported; it is not the same as (and not to be confused with) `Base.atexit`.
+
+## Examples
+```julia
+cleanup() = puts(c"goodbye")
+
+function main(argc, argv)
+    StaticTools.atexit(Ptr{Cvoid}(@externptr cleanup::UInt8))
+    return 0
+end
+
+compile_executable(main, (Int64, Ptr{Ptr{UInt8}}), "./"; also_expose = [(cleanup, ())])
+```
+
+See also: `exit`, `abort`.
+"""
+@inline atexit(f::Ptr{Cvoid}) = @symbolcall atexit(f::Ptr{Cvoid})::Int32
 
 ## ---
