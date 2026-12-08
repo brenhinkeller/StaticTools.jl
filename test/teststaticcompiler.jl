@@ -510,7 +510,7 @@ let
     # Run: the branch that does not stop prints its number, the other stops with the status that it was given
     # (a program for Windows is `exit_status.exe`, and the lines that it prints end in `\r\n`)
     @test (isfile("exit_status") || isfile("exit_status.exe")) && readchomp(`./exit_status`) == "2"
-    p = run(ignorestatus(pipeline(`./exit_status x`; stdout = devnull)))
+    p = run(pipeline(ignorestatus(`./exit_status x`); stdout = devnull))
     @test p.exitcode == 3
 end
 
@@ -532,7 +532,7 @@ let
     out = (isfile("libc_extras") || isfile("libc_extras.exe")) ? replace(readchomp(`./libc_extras`), "\r\n" => "\n") : ""
     @test out == "65\n1 1 2 3 4\n6 3\n1\n$(Sys.iswindows() ? 0 : 1)\ngoodbye"
     # With an argument it aborts, which is a failure that the system reports (and `atexit` is not called)
-    p = run(ignorestatus(pipeline(`./libc_extras x`; stdout = devnull, stderr = devnull)))
+    p = run(pipeline(ignorestatus(`./libc_extras x`); stdout = devnull, stderr = devnull))
     @test p.exitcode != 0 || p.termsignal != 0
 end
 
